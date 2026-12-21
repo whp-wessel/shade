@@ -4,10 +4,10 @@
 - [x] **Phase 0 — Ground-Truth Discovery & Virtax Host Setup**
 - [x] **Phase 1 — Workspace Scaffold, SQLite Store & `VirtaxClient` Adapter**
 - [x] **Phase 2 — Zero-Inspection Telemetry Collector (`shade-ebpf` + `shade-agent`)**
-- [ ] **Phase 3 — Real-Binary Workloads, Public PCAP Pipeline & Two-Head Fusion Classifier**
-- [ ] **Phase 4 — Honey-Sinkhole (`shade-sinkhole`) & Shadow-Fork Orchestrator**
-- [ ] **Phase 5 — Graduated Containment, HTTP/SSE API & `shade-ctl` CLI**
-- [ ] **Phase 6 — Embedded Operator Web UI (`ui/`) & Reproducible Live Demo (`demo/`)**
+- [x] **Phase 3 — Real-Binary Workloads, Public PCAP Pipeline & Two-Head Fusion Classifier**
+- [x] **Phase 4 — Honey-Sinkhole (`shade-sinkhole`) & Shadow-Fork Orchestrator**
+- [x] **Phase 5 — Graduated Containment, HTTP/SSE API & `shade-ctl` CLI**
+- [x] **Phase 6 — Embedded Operator Web UI (`ui/`) & Reproducible Live Demo (`demo/`)**
 - [ ] **Phase 7 — Benchmarks, 30-Min Soak Test, Packaging & Submission Deliverables**
 
 ---
@@ -33,3 +33,15 @@
 - Built C CO-RE eBPF object (`crates/shade-ebpf/src/shade_ebpf.c`, 43 KB ELF via `clang -target bpf`): passive TCX `Order::First` L3/L4 header-only flow aggregator (unconditional `TCX_NEXT`), `SYN_PULSES` 60s IAT ringbuf, `SHADOW_EVENTS` pre-egress ringbuf, and dual-ISA (AMD SVM / Intel VMX) `kvm:kvm_exit` + `kvm:kvm_fast_mmio` tracepoints.
 - Built `shade-agent` (`HostMapper` via Virtax API + `VIRTAX_TAPS` pinned BPF map + `/proc/<pid>/fdinfo`, `EbpfCollector` via `aya 0.16`, per-PID `ComputeCollector`, per-vCPU-TID `PmuCollector` with graceful `no_pmu` fallback, and `VmWindowState` 28-feature rolling 10s/60s aggregator).
 - Verified live on `fleet-cairn`: TCX `Order::First` coexists cleanly ahead of Virtax `at_the_machine`; measured **11.4 MB RSS** (< 150 MB) and **0.4% host CPU** (< 2%); live per-TID PMU (`ipc=1.39`, `cache_miss=0.031`, `branch_miss=0.071`) + KVM + eBPF L3/L4 features recorded cleanly; `kill -9` fail-open verified with **0% packet loss** and automatic TCX link teardown; static privacy audit passes with zero hits.
+
+### Phase 3 — Completed (2026-12-21)
+- Provisioned real-binary Virtax base disk (`shade-workloads-base`) containing real `XMRig 6.22.2` (RandomX), `Nmap 7.95`, `gcc`, `zstd`, `gzip`, `ffmpeg`, dense GEMM `shade-ai-cpu`, jittered `shade-c2-beacon`, `tar | curl` exfil, and local `mock_endpoints.py`.
+- Replayed public datasets (`nesfit/DI-cryptominingdetection` WEKA flows + Wireshark PCAPs) via `ml/pcap_to_features.py` (1,094 public network windows, **0.9988** grouped CV Macro F1) and harvested 273 live Virtax windows across 36 independent real-binary VM runs (`ml/collect.sh`).
+- Trained and exported pure-Rust JSON Two-Head Fusion ensembles (`models/model_net.json`, `models/model_host_pmu.json`, `models/model_host_nopmu.json`, `models/fusion_config.json`) achieving **0.9427 Macro F1 (PMU)**, **0.9110 Macro F1 (No-PMU fallback)**, and **0.00% FPR** across all four hard negatives (`benign-build`, `benign-ai-cpu`, `benign-compress`, `benign-dev-poller`).
+- Implemented pure-Rust `TwoHeadClassifier` (`tree.rs`, `normalizer.rs`, `anomaly.rs`, `engine.rs`) with per-`Point` sibling Welford normalization, head-disagreement escalation, top-3 attribution, and anti-flapping hysteresis.
+
+### Phases 4, 5 & 6 — Completed (2026-12-21)
+- Implemented `shade-sinkhole` (UDP/TCP fake DNS responder returning synthetic IPs without QNAME logging + multi-port TCP tarpit with zero L7 payload storage).
+- Implemented `ShadowGuardrails` (`max_concurrent_shadows_per_worker = 2`, RAM ratio check, 300s cooldown, 30m FP suppression, 45s hard TTL watchdog, startup orphan sweeper) and `ShadowOrchestrator` (5-stage lifecycle with pre-flight quarantine verification and guaranteed cleanup).
+- Implemented `ContainmentEngine` (SQLite pre-containment egress snapshots, reversible Virtax egress tightening/restore, label-scoped policy resolution, webhooks), Axum REST + SSE API, `shade-ctl` CLI, embedded React+Tailwind Operator Web UI (`ui/dist` via `rust-embed`), `demo/run-demo.sh`, `deploy/install.sh` + systemd units, and `demo/VIDEO_SCRIPT.md`.
+- All 12 workspace unit & guardrail tests, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, static privacy audit, and full `--release` build pass with zero errors.

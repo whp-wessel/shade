@@ -1,0 +1,189 @@
+{
+  "cv_folds": 4,
+  "virtax_windows": 273,
+  "virtax_runs": 36,
+  "public_windows": 1094,
+  "macro_f1": {
+    "network_head_only": 0.8353,
+    "host_pmu_head_only": 0.921,
+    "host_nopmu_head_only": 0.9043,
+    "two_head_fusion_pmu": 0.9427,
+    "two_head_fusion_nopmu": 0.911
+  },
+  "public_pcap_benchmark": {
+    "windows": 1094,
+    "classes_present": [
+      "benign",
+      "cryptominer"
+    ],
+    "macro_f1": 0.9988
+  },
+  "hard_negative_fpr": {
+    "benign-ai-cpu": {
+      "windows": 21,
+      "fp_pmu": 0,
+      "fpr_pmu": 0.0,
+      "fp_nopmu": 0,
+      "fpr_nopmu": 0.0
+    },
+    "benign-build": {
+      "windows": 27,
+      "fp_pmu": 0,
+      "fpr_pmu": 0.0,
+      "fp_nopmu": 0,
+      "fpr_nopmu": 0.0
+    },
+    "benign-compress": {
+      "windows": 21,
+      "fp_pmu": 0,
+      "fpr_pmu": 0.0,
+      "fp_nopmu": 2,
+      "fpr_nopmu": 0.0952
+    },
+    "benign-dev-poller": {
+      "windows": 21,
+      "fp_pmu": 0,
+      "fpr_pmu": 0.0,
+      "fp_nopmu": 0,
+      "fpr_nopmu": 0.0
+    },
+    "benign-idle": {
+      "windows": 14,
+      "fp_pmu": 2,
+      "fpr_pmu": 0.1429,
+      "fp_nopmu": 2,
+      "fpr_nopmu": 0.1429
+    },
+    "benign-web": {
+      "windows": 21,
+      "fp_pmu": 0,
+      "fpr_pmu": 0.0,
+      "fp_nopmu": 0,
+      "fpr_nopmu": 0.0
+    }
+  },
+  "confusion_matrix_pmu": {
+    "labels": [
+      "benign",
+      "cryptominer",
+      "net_scanner",
+      "c2_beacon",
+      "data_exfil"
+    ],
+    "matrix": [
+      [
+        123,
+        0,
+        0,
+        0,
+        2
+      ],
+      [
+        1,
+        38,
+        0,
+        0,
+        1
+      ],
+      [
+        0,
+        0,
+        50,
+        0,
+        0
+      ],
+      [
+        3,
+        0,
+        0,
+        25,
+        0
+      ],
+      [
+        6,
+        0,
+        0,
+        0,
+        24
+      ]
+    ]
+  },
+  "confusion_matrix_nopmu": {
+    "labels": [
+      "benign",
+      "cryptominer",
+      "net_scanner",
+      "c2_beacon",
+      "data_exfil"
+    ],
+    "matrix": [
+      [
+        121,
+        2,
+        0,
+        0,
+        2
+      ],
+      [
+        8,
+        31,
+        0,
+        0,
+        1
+      ],
+      [
+        0,
+        0,
+        50,
+        0,
+        0
+      ],
+      [
+        3,
+        0,
+        0,
+        25,
+        0
+      ],
+      [
+        6,
+        0,
+        0,
+        0,
+        24
+      ]
+    ]
+  },
+  "per_class_pmu": {
+    "benign": {
+      "precision": 0.9248,
+      "recall": 0.984,
+      "f1": 0.9535,
+      "support": 125
+    },
+    "cryptominer": {
+      "precision": 1.0,
+      "recall": 0.95,
+      "f1": 0.9744,
+      "support": 40
+    },
+    "net_scanner": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 50
+    },
+    "c2_beacon": {
+      "precision": 1.0,
+      "recall": 0.8929,
+      "f1": 0.9434,
+      "support": 28
+    },
+    "data_exfil": {
+      "precision": 0.8889,
+      "recall": 0.8,
+      "f1": 0.8421,
+      "support": 30
+    }
+  }
+}

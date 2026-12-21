@@ -1,0 +1,18 @@
+[Unit]
+Description=shade Zero-Inspection Abuse Controller & Embedded Operator UI
+After=network-online.target virtax-control.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/shade/shade.env
+Environment=RUST_LOG=info,shade=debug
+ExecStart=/usr/local/bin/shade-controller
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/shade
+
+[Install]
+WantedBy=multi-user.target

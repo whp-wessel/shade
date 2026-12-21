@@ -91,6 +91,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let args = Args::parse();
+    raise_nofile_limit(65536);
     tracing::info!(
         worker = %args.worker_name,
         ebpf_obj = %args.ebpf_obj.display(),
@@ -144,30 +145,35 @@ async fn main() -> anyhow::Result<()> {
         if last_reconcile.elapsed() >= Duration::from_secs(2) {
             match mapper.reconcile().await {
                 Ok(vms) => {
-                    let active_ifaces: Vec<(u32, bool)> = vms
-                        .values()
-                        .filter(|v| v.tap_ifindex != 0)
-                        .map(|v| (v.tap_ifindex, v.is_shadow_clone))
-                        .collect();
-                    let active_pids: Vec<u32> = vms
-                        .values()
-                        .filter(|v| v.vmm_pid != 0)
-                        .map(|v| v.vmm_pid)
-                        .collect();
+                    // Guard against transient 1-tick empty BPF map reads while VMs are active
+                    if vms.is_empty() && !tracked_vms.is_empty() {
+                        tracing::debug!("transient empty reconcile skipped; retaining active tracking");
+                    } else {
+                        let active_ifaces: Vec<(u32, bool)> = vms
+                            .values()
+                            .filter(|v| v.tap_ifindex != 0)
+                            .map(|v| (v.tap_ifindex, v.is_shadow_clone))
+                            .collect();
+                        let active_pids: Vec<u32> = vms
+                            .values()
+                            .filter(|v| v.vmm_pid != 0)
+                            .map(|v| v.vmm_pid)
+                            .collect();
 
-                    ebpf.sync_targets(&active_ifaces, &active_pids);
-                    compute.prune_dead(&active_pids);
-                    pmu.prune_dead(&active_pids);
-                    windows.retain(|mid, _| vms.contains_key(mid));
+                        ebpf.sync_targets(&active_ifaces, &active_pids);
+                        compute.prune_dead(&active_pids);
+                        pmu.prune_dead(&active_pids);
+                        windows.retain(|mid, _| vms.contains_key(mid));
 
-                    if vms.len() != tracked_vms.len() {
-                        tracing::info!(
-                            tracked_count = vms.len(),
-                            shadow_count = vms.values().filter(|v| v.is_shadow_clone).count(),
-                            "reconciled tracked Virtax VMs"
-                        );
+                        if vms.len() != tracked_vms.len() {
+                            tracing::info!(
+                                tracked_count = vms.len(),
+                                shadow_count = vms.values().filter(|v| v.is_shadow_clone).count(),
+                                "reconciled tracked Virtax VMs"
+                            );
+                        }
+                        tracked_vms = vms;
                     }
-                    tracked_vms = vms;
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "HostMapper reconcile failed (will retry)");
@@ -290,11 +296,26 @@ async fn main() -> anyhow::Result<()> {
                         vm.machine_id == *t || vm.name.starts_with(t.as_str())
                     });
                     if matches_target && !vm.is_shadow_clone {
+                        let rec_label = vm
+                            .labels
+                            .get("shade.record_label")
+                            .map(String::as_str)
+                            .unwrap_or(&args.record_label);
+                        let rec_workload = vm
+                            .labels
+                            .get("shade.record_workload")
+                            .map(String::as_str)
+                            .unwrap_or(&args.record_workload);
+                        let rec_run_id = vm
+                            .labels
+                            .get("shade.record_run_id")
+                            .map(String::as_str)
+                            .unwrap_or(&args.record_run_id);
                         append_csv_row(
                             csv_path,
-                            &args.record_label,
-                            &args.record_workload,
-                            &args.record_run_id,
+                            rec_label,
+                            rec_workload,
+                            rec_run_id,
                             &vm.machine_id,
                             pmu_available,
                             &features,
@@ -348,6 +369,22 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+fn raise_nofile_limit(target: u64) {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) == 0 {
+            let new_cur = target.min(lim.rlim_max);
+            if new_cur > lim.rlim_cur {
+                lim.rlim_cur = new_cur;
+                let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &lim);
+            }
+        }
+    }
 }
 
 fn monotonic_ns() -> u64 {

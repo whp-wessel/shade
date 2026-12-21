@@ -1,0 +1,19 @@
+[Unit]
+Description=shade Zero-Inspection eBPF/KVM/PMU Worker Telemetry Agent
+After=network-online.target virtax-worker.service shade-controller.service
+Wants=shade-controller.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/shade/shade.env
+Environment=RUST_LOG=info
+ExecStart=/usr/local/bin/shade-agent
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+# Least-privilege host capabilities for passive eBPF TCX + perf_event_open + read-only /proc stats
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+
+[Install]
+WantedBy=multi-user.target

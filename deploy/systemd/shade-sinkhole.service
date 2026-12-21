@@ -1,0 +1,17 @@
+[Unit]
+Description=shade Quarantine Honey-Sinkhole (Fake DNS + TCP Tarpit)
+After=network-online.target shade-controller.service
+Wants=shade-controller.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/shade/shade.env
+Environment=RUST_LOG=info
+ExecStart=/usr/local/bin/shade-sinkhole
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
