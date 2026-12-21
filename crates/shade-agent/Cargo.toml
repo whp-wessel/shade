@@ -6,5 +6,15 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+aya = "0.16"
+chrono.workspace = true
+clap.workspace = true
+libc = "0.2"
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shade-common.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+virtax.workspace = true
