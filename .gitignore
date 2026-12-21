@@ -1,0 +1,10 @@
+/target
+/ui/node_modules
+/ui/dist
+/ml/data/*.csv
+/ml/.venv
+*.db
+*.db-shm
+*.db-wal
+.env
+docs/host-discovery-raw.txt
