@@ -197,10 +197,7 @@ impl TwoHeadClassifier {
             .unwrap_or((0, 1.0));
         let predicted_class = ThreatClass::from_index(best_idx).unwrap_or(ThreatClass::Benign);
 
-        let max_abuse_prob = p_fused[1..]
-            .iter()
-            .copied()
-            .fold(0.0_f64, f64::max);
+        let max_abuse_prob = p_fused[1..].iter().copied().fold(0.0_f64, f64::max);
 
         // Head disagreement: |P_net(abuse) - P_host(abuse)|
         let net_abuse = 1.0 - p_net[0];
@@ -363,7 +360,10 @@ fn heuristic_net_fallback(fv: &FeatureVector) -> ([f64; 5], [f64; FEATURE_COUNT]
         p = [0.05, 0.02, 0.88, 0.03, 0.02];
         w[21] = 0.6;
         w[20] = 0.4;
-    } else if fv.net_iat_cv_60s < 0.25 && fv.net_pkt_size_mean_egress > 40.0 && fv.net_pkt_size_mean_egress < 350.0 {
+    } else if fv.net_iat_cv_60s < 0.25
+        && fv.net_pkt_size_mean_egress > 40.0
+        && fv.net_pkt_size_mean_egress < 350.0
+    {
         p = [0.08, 0.05, 0.02, 0.82, 0.03];
         w[25] = 0.6;
         w[23] = 0.4;

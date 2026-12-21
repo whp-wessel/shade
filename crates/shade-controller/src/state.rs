@@ -156,7 +156,9 @@ impl AppState {
         };
         let _ = self.db.insert_audit(&audit);
         let _ = self.stream_tx.send(StreamEvent::Audit(Box::new(audit)));
-        let _ = self.stream_tx.send(StreamEvent::Status(self.cluster_status()));
+        let _ = self
+            .stream_tx
+            .send(StreamEvent::Status(self.cluster_status()));
     }
 
     /// Process a 5s telemetry batch from `shade-agent`.
@@ -198,7 +200,9 @@ impl AppState {
             self.process_production_window(&batch.worker_id, win).await;
         }
 
-        let _ = self.stream_tx.send(StreamEvent::Status(self.cluster_status()));
+        let _ = self
+            .stream_tx
+            .send(StreamEvent::Status(self.cluster_status()));
     }
 
     pub fn ingest_sinkhole(&self, batch: SinkholeIngestBatch) {
@@ -247,7 +251,9 @@ impl AppState {
                         cpu_sparkline: vec![],
                         net_sparkline: vec![],
                         is_contained,
-                        forensic_point_id: active_snap.as_ref().and_then(|s| s.forensic_point_id.clone()),
+                        forensic_point_id: active_snap
+                            .as_ref()
+                            .and_then(|s| s.forensic_point_id.clone()),
                         active_case_id: None,
                         last_seen: win.timestamp,
                     },
@@ -256,11 +262,15 @@ impl AppState {
                 });
 
             let prev_tier = entry.view.risk_tier;
-            entry.cpu_hist.push_back((win.features.cpu_util_mean_10s * 100.0).min(100.0));
+            entry
+                .cpu_hist
+                .push_back((win.features.cpu_util_mean_10s * 100.0).min(100.0));
             if entry.cpu_hist.len() > 24 {
                 entry.cpu_hist.pop_front();
             }
-            entry.net_hist.push_back(win.features.net_egress_bps / 1024.0);
+            entry
+                .net_hist
+                .push_back(win.features.net_egress_bps / 1024.0);
             if entry.net_hist.len() > 24 {
                 entry.net_hist.pop_front();
             }
@@ -293,9 +303,8 @@ impl AppState {
             }
             entry.view.last_seen = win.timestamp;
 
-            let can_fork = eval.trigger_shadow_fork
-                && !is_contained
-                && entry.view.active_case_id.is_none();
+            let can_fork =
+                eval.trigger_shadow_fork && !is_contained && entry.view.active_case_id.is_none();
 
             (entry.view.clone(), can_fork, prev_tier)
         };
@@ -386,7 +395,9 @@ impl AppState {
             attributions,
             manual_override,
             move |final_case| async move {
-                state_cb.handle_case_completed(mid_cb, labels_cb, final_case).await;
+                state_cb
+                    .handle_case_completed(mid_cb, labels_cb, final_case)
+                    .await;
             },
         )?;
 
@@ -400,7 +411,9 @@ impl AppState {
                     .send(StreamEvent::MachineUpdated(Box::new(m.view.clone())));
             }
         }
-        let _ = self.stream_tx.send(StreamEvent::Status(self.cluster_status()));
+        let _ = self
+            .stream_tx
+            .send(StreamEvent::Status(self.cluster_status()));
         Ok(case_id)
     }
 
@@ -475,7 +488,9 @@ impl AppState {
                     .send(StreamEvent::MachineUpdated(Box::new(m.view.clone())));
             }
         }
-        let _ = self.stream_tx.send(StreamEvent::Status(self.cluster_status()));
+        let _ = self
+            .stream_tx
+            .send(StreamEvent::Status(self.cluster_status()));
     }
 
     pub fn mark_machine_contained(&self, machine_id: &str, forensic_point: Option<String>) {

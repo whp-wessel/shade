@@ -183,8 +183,8 @@ fn list_process_tids(pid: u32) -> Vec<u32> {
             && let Ok(tid) = s.parse::<u32>()
         {
             // Skip tokio async runtime threads; only measure vCPU / VMM execution threads
-            let comm = fs::read_to_string(format!("/proc/{pid}/task/{tid}/comm"))
-                .unwrap_or_default();
+            let comm =
+                fs::read_to_string(format!("/proc/{pid}/task/{tid}/comm")).unwrap_or_default();
             if comm.trim().starts_with("tokio-") {
                 continue;
             }

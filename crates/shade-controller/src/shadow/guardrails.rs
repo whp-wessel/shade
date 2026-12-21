@@ -75,7 +75,10 @@ impl ShadowGuardrails {
     }
 
     pub fn active_shadow_count(&self) -> usize {
-        self.inner.lock().expect("guardrail lock").active_shadow_count
+        self.inner
+            .lock()
+            .expect("guardrail lock")
+            .active_shadow_count
     }
 
     /// Attempt to acquire a Shadow-Fork slot. `manual_override` bypasses cooldown/suppression
@@ -112,8 +115,7 @@ impl ShadowGuardrails {
                 )));
             }
             if let Some(&last) = s.last_fork_at.get(parent_machine_id)
-                && now.duration_since(last)
-                    < Duration::from_secs(self.cfg.per_vm_fork_cooldown_sec)
+                && now.duration_since(last) < Duration::from_secs(self.cfg.per_vm_fork_cooldown_sec)
             {
                 return Err(ShadeError::Guardrail(format!(
                     "{parent_machine_id} is in per-VM fork cooldown ({}s)",
@@ -264,7 +266,10 @@ mod tests {
         });
         let p1 = g.try_acquire("mch_1", "c1", false).expect("slot 1");
         let p2 = g.try_acquire("mch_2", "c2", false).expect("slot 2");
-        assert!(g.try_acquire("mch_3", "c3", false).is_err(), "3rd must be blocked");
+        assert!(
+            g.try_acquire("mch_3", "c3", false).is_err(),
+            "3rd must be blocked"
+        );
         assert_eq!(g.active_shadow_count(), 2);
         drop(p1);
         assert_eq!(g.active_shadow_count(), 1);

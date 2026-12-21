@@ -42,16 +42,10 @@ pub struct EnsemblePrediction {
 impl TreeEnsemble {
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
         let raw = std::fs::read_to_string(path.as_ref()).map_err(|e| {
-            ShadeError::Classifier(format!(
-                "read model {}: {e}",
-                path.as_ref().display()
-            ))
+            ShadeError::Classifier(format!("read model {}: {e}", path.as_ref().display()))
         })?;
         serde_json::from_str(&raw).map_err(|e| {
-            ShadeError::Classifier(format!(
-                "parse model {}: {e}",
-                path.as_ref().display()
-            ))
+            ShadeError::Classifier(format!("parse model {}: {e}", path.as_ref().display()))
         })
     }
 

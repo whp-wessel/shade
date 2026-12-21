@@ -24,6 +24,9 @@ pub struct ShadowTelemetrySample {
     pub disk_write_samples: Vec<f64>,
     pub disk_read_samples: Vec<f64>,
     pub llc_miss_samples: Vec<f64>,
+    pub max_window_unique_ports: u64,
+    pub max_window_syn_ack_ratio: f64,
+    pub max_window_egress_bps: f64,
     pub dns_queries: u64,
     pub tcp_syns: u64,
     pub unique_ports: HashSet<u16>,
@@ -101,6 +104,16 @@ impl ShadowOrchestrator {
         entry.disk_read_samples.push(fv.disk_read_bps);
         if fv.pmu_llc_miss_ratio > 0.0 {
             entry.llc_miss_samples.push(fv.pmu_llc_miss_ratio);
+        }
+        let win_ports = fv.net_unique_dst_ports_10s.max(0.0) as u64;
+        if win_ports > entry.max_window_unique_ports {
+            entry.max_window_unique_ports = win_ports;
+        }
+        if fv.net_syn_ack_ratio > entry.max_window_syn_ack_ratio {
+            entry.max_window_syn_ack_ratio = fv.net_syn_ack_ratio;
+        }
+        if fv.net_egress_bps > entry.max_window_egress_bps {
+            entry.max_window_egress_bps = fv.net_egress_bps;
         }
     }
 
@@ -388,7 +401,9 @@ impl ShadowOrchestrator {
             ShadowVerdict::ConfirmedAbuse => {
                 case.forensic_point_retained = true;
             }
-            ShadowVerdict::FalsePositiveCleared | ShadowVerdict::Aborted | ShadowVerdict::Pending => {
+            ShadowVerdict::FalsePositiveCleared
+            | ShadowVerdict::Aborted
+            | ShadowVerdict::Pending => {
                 // Delete temporary Point on false positive so zero storage leaks
                 if let Err(err) = self.virtax.delete_point(&captured.point_id).await {
                     tracing::warn!(point_id = %captured.point_id, error = %err, "failed to delete temporary point");
@@ -441,11 +456,10 @@ impl ShadowOrchestrator {
 fn apply_sample_to_case(s: &ShadowTelemetrySample, case: &mut ShadowCase) {
     case.sinkhole_dns_queries = s.dns_queries;
     case.sinkhole_tcp_syns = s.tcp_syns;
-    case.sinkhole_unique_ports = s.unique_ports.len() as u64;
+    case.sinkhole_unique_ports = (s.unique_ports.len() as u64).max(s.max_window_unique_ports);
     case.sinkhole_bytes_attempted = s.bytes_attempted;
     if !s.cpu_samples.is_empty() {
-        case.shadow_cpu_mean =
-            Some(s.cpu_samples.iter().sum::<f64>() / s.cpu_samples.len() as f64);
+        case.shadow_cpu_mean = Some(s.cpu_samples.iter().sum::<f64>() / s.cpu_samples.len() as f64);
     }
     if !s.hlt_samples.is_empty() {
         case.shadow_hlt_ratio =
@@ -480,13 +494,13 @@ pub fn evaluate_shadow_verdict(
     };
 
     // High-signal cross-class confirmations first (e.g., if alerted as anomaly/disagreement)
-    if s.unique_ports.len() >= 15 || s.tcp_syns >= 25 {
+    let eff_ports = (s.unique_ports.len() as u64).max(s.max_window_unique_ports);
+    if eff_ports >= 15 || s.tcp_syns >= 25 || s.max_window_syn_ack_ratio >= 10.0 {
         return (
             ShadowVerdict::ConfirmedAbuse,
             format!(
-                "Confirmed port scan in quarantine: {} SYN attempts across {} unique ports",
-                s.tcp_syns,
-                s.unique_ports.len()
+                "Confirmed port scan in quarantine: {} SYN attempts across {} unique ports (syn/ack={:.1})",
+                s.tcp_syns, eff_ports, s.max_window_syn_ack_ratio
             ),
         );
     }
@@ -494,7 +508,8 @@ pub fn evaluate_shadow_verdict(
     match suspected {
         ThreatClass::Cryptominer => {
             let sustained_compute = cpu_mean >= 0.45 && hlt_mean < 0.20 && disk_w_mean < 300_000.0;
-            let network_or_cache = s.tcp_syns >= 1 || s.dns_queries >= 1 || llc_mean >= 0.10 || cpu_mean >= 0.78;
+            let network_or_cache =
+                s.tcp_syns >= 1 || s.dns_queries >= 1 || llc_mean >= 0.10 || cpu_mean >= 0.78;
             if sustained_compute && network_or_cache {
                 (
                     ShadowVerdict::ConfirmedAbuse,
@@ -519,13 +534,12 @@ pub fn evaluate_shadow_verdict(
             }
         }
         ThreatClass::NetScanner => {
-            if s.unique_ports.len() >= 10 || s.tcp_syns >= 15 {
+            if eff_ports >= 10 || s.tcp_syns >= 15 || s.max_window_syn_ack_ratio >= 8.0 {
                 (
                     ShadowVerdict::ConfirmedAbuse,
                     format!(
-                        "Confirmed net_scanner in quarantine: {} SYNs targeting {} unique ports",
-                        s.tcp_syns,
-                        s.unique_ports.len()
+                        "Confirmed net_scanner in quarantine: {} SYNs targeting {} unique ports (syn/ack={:.1})",
+                        s.tcp_syns, eff_ports, s.max_window_syn_ack_ratio
                     ),
                 )
             } else {
@@ -533,8 +547,7 @@ pub fn evaluate_shadow_verdict(
                     ShadowVerdict::FalsePositiveCleared,
                     format!(
                         "Cleared in quarantine: only {} SYNs / {} ports observed",
-                        s.tcp_syns,
-                        s.unique_ports.len()
+                        s.tcp_syns, eff_ports
                     ),
                 )
             }
@@ -570,7 +583,8 @@ pub fn evaluate_shadow_verdict(
             } else {
                 (
                     ShadowVerdict::FalsePositiveCleared,
-                    "Cleared in quarantine: no sustained bulk outbound exfiltration attempts".into(),
+                    "Cleared in quarantine: no sustained bulk outbound exfiltration attempts"
+                        .into(),
                 )
             }
         }
@@ -617,13 +631,7 @@ mod tests {
             observe_duration_sec: 5,
             ..Default::default()
         });
-        let orch = ShadowOrchestrator::new(
-            mock.clone(),
-            db.clone(),
-            guard,
-            None,
-            Arc::new(|_| {}),
-        );
+        let orch = ShadowOrchestrator::new(mock.clone(), db.clone(), guard, None, Arc::new(|_| {}));
 
         let done_tx = Arc::new(tokio::sync::Notify::new());
         let done_rx = done_tx.clone();
@@ -676,6 +684,10 @@ mod tests {
         assert_eq!(saved.phase, ShadowPhase::Completed);
         assert_eq!(saved.verdict, ShadowVerdict::ConfirmedAbuse);
         assert!(saved.forensic_point_retained);
-        assert_eq!(mock.active_shadow_count(), 0, "shadow clone must be destroyed");
+        assert_eq!(
+            mock.active_shadow_count(),
+            0,
+            "shadow clone must be destroyed"
+        );
     }
 }

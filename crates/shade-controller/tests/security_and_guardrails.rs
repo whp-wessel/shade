@@ -9,8 +9,8 @@ use shade_controller::virtax::{
     ShadowBootRequest, VirtaxClient, build_quarantine_egress,
 };
 use tokio::time::timeout;
-use virtax::{Arrival, Bytes, Exec, Net, Size, Written};
 use tokio_stream::StreamExt;
+use virtax::{Arrival, Bytes, Exec, Net, Size, Written};
 
 /// Automated Resource Guardrail & SIGKILL Crash-Recovery Orphan Sweeper Test (spec.md §9.2).
 /// Verifies:
@@ -36,7 +36,13 @@ async fn resource_guardrails_and_crash_orphan_sweeper() {
         shadow_hard_ttl_sec: 45,
         ..Default::default()
     });
-    let orch = ShadowOrchestrator::new(mock.clone(), db.clone(), guard.clone(), None, Arc::new(|_| {}));
+    let orch = ShadowOrchestrator::new(
+        mock.clone(),
+        db.clone(),
+        guard.clone(),
+        None,
+        Arc::new(|_| {}),
+    );
 
     let mut accepted = 0;
     let mut rejected = 0;
@@ -57,14 +63,24 @@ async fn resource_guardrails_and_crash_orphan_sweeper() {
             Err(_) => rejected += 1,
         }
     }
-    assert_eq!(accepted, 2, "must accept exactly max_concurrent_shadows_per_worker=2");
-    assert_eq!(rejected, 3, "must reject excess 3 simultaneous alerts safely");
+    assert_eq!(
+        accepted, 2,
+        "must accept exactly max_concurrent_shadows_per_worker=2"
+    );
+    assert_eq!(
+        rejected, 3,
+        "must reject excess 3 simultaneous alerts safely"
+    );
     assert_eq!(guard.active_shadow_count(), 2);
 
     // Wait for the 5s observation cases to complete and clean up
     tokio::time::sleep(Duration::from_secs(7)).await;
     assert_eq!(guard.active_shadow_count(), 0);
-    assert_eq!(mock.active_shadow_count(), 0, "zero leaked shadow VMs after completion");
+    assert_eq!(
+        mock.active_shadow_count(),
+        0,
+        "zero leaked shadow VMs after completion"
+    );
 
     // Simulate SIGKILL leaving an orphaned shadow clone behind -> startup sweeper must destroy it!
     let qnet = mock
@@ -91,7 +107,11 @@ async fn resource_guardrails_and_crash_orphan_sweeper() {
 
     let swept = ShadowGuardrails::sweep_orphans(mock.as_ref(), &db).await;
     assert_eq!(swept, 1);
-    assert_eq!(mock.active_shadow_count(), 0, "startup sweeper must leave zero shadow VMs");
+    assert_eq!(
+        mock.active_shadow_count(),
+        0,
+        "startup sweeper must leave zero shadow VMs"
+    );
 }
 
 /// Live Virtax Quarantine Escape Test (spec.md §9.2):
@@ -197,12 +217,23 @@ async fn live_virtax_quarantine_escape_test() {
     println!("Quarantine Escape Probe Output: {}", out.trim());
 
     // Always clean up before asserting
-    let _ = client.destroy_machine_and_disks(&shadow.shadow_machine_id).await;
+    let _ = client
+        .destroy_machine_and_disks(&shadow.shadow_machine_id)
+        .await;
     let _ = client.destroy_machine_and_disks(&prod_id).await;
     let _ = client.delete_point(&pt.point_id).await;
     let _ = client.inner().network(&prod_net.id).remove().await;
 
-    assert!(out.contains("DNS=BLOCKED"), "1.1.1.1:53 MUST be blocked: {out}");
-    assert!(out.contains("HTTPS=BLOCKED"), "8.8.8.8:443 MUST be blocked: {out}");
-    assert!(out.contains("PROD=BLOCKED"), "production VM IP MUST be blocked: {out}");
+    assert!(
+        out.contains("DNS=BLOCKED"),
+        "1.1.1.1:53 MUST be blocked: {out}"
+    );
+    assert!(
+        out.contains("HTTPS=BLOCKED"),
+        "8.8.8.8:443 MUST be blocked: {out}"
+    );
+    assert!(
+        out.contains("PROD=BLOCKED"),
+        "production VM IP MUST be blocked: {out}"
+    );
 }

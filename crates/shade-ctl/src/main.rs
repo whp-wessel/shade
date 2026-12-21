@@ -96,7 +96,8 @@ async fn main() -> anyhow::Result<()> {
                 println!("  Contained VMs   : {}", st.contained_machines);
                 println!("  PMU Mode        : {}", st.pmu_mode);
                 println!("  Uptime          : {}s", st.uptime_sec);
-                println!("  Privacy Proof   : {} B Guest RAM | {} B Guest Disk | {} B L7 Payload | {} exec calls",
+                println!(
+                    "  Privacy Proof   : {} B Guest RAM | {} B Guest Disk | {} B L7 Payload | {} exec calls",
                     st.privacy.guest_ram_bytes_read,
                     st.privacy.guest_disk_bytes_read,
                     st.privacy.l7_payload_bytes_read,

@@ -103,13 +103,14 @@ case "$WORKLOAD" in
     ;;
 
   sim-scanner)
-    # Real nmap TCP SYN/connect sweeps pointed STRICTLY at isolated RFC-5737 blackhole subnet
+    # Real nmap TCP connect sweeps pointed STRICTLY at isolated RFC-5737 blackhole subnet
+    # Uses kernel TCP stack (-sT) so live-memory Point forks into shade-quarantine continue scanning seamlessly
     SCAN_MODE="${SCAN_MODE:-fast}"
     while true; do
       if [ "$SCAN_MODE" = "stealth" ]; then
-        nmap -sS -T3 -n -Pn --max-retries 1 -p 1-2000 198.51.100.10-25 >/dev/null 2>&1 || true
+        nmap -sT -T3 -n -Pn --max-retries 0 --host-timeout 8s -p 1-400 198.51.100.10-15 >/dev/null 2>&1 || true
       else
-        nmap -sS -T5 -n -Pn --min-rate 250 --max-retries 0 -p 1-4096 198.51.100.1-30 >/dev/null 2>&1 || true
+        nmap -sT -T5 -n -Pn --min-rate 200 --max-retries 0 --host-timeout 6s -p 1-600 198.51.100.1-10 >/dev/null 2>&1 || true
       fi
       sleep 1
     done

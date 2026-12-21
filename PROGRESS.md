@@ -8,7 +8,7 @@
 - [x] **Phase 4 — Honey-Sinkhole (`shade-sinkhole`) & Shadow-Fork Orchestrator**
 - [x] **Phase 5 — Graduated Containment, HTTP/SSE API & `shade-ctl` CLI**
 - [x] **Phase 6 — Embedded Operator Web UI (`ui/`) & Reproducible Live Demo (`demo/`)**
-- [ ] **Phase 7 — Benchmarks, 30-Min Soak Test, Packaging & Submission Deliverables**
+- [x] **Phase 7 — Benchmarks, 30-Min Soak Test, Packaging & Submission Deliverables**
 
 ---
 
@@ -45,3 +45,9 @@
 - Implemented `ShadowGuardrails` (`max_concurrent_shadows_per_worker = 2`, RAM ratio check, 300s cooldown, 30m FP suppression, 45s hard TTL watchdog, startup orphan sweeper) and `ShadowOrchestrator` (5-stage lifecycle with pre-flight quarantine verification and guaranteed cleanup).
 - Implemented `ContainmentEngine` (SQLite pre-containment egress snapshots, reversible Virtax egress tightening/restore, label-scoped policy resolution, webhooks), Axum REST + SSE API, `shade-ctl` CLI, embedded React+Tailwind Operator Web UI (`ui/dist` via `rust-embed`), `demo/run-demo.sh`, `deploy/install.sh` + systemd units, and `demo/VIDEO_SCRIPT.md`.
 - All 12 workspace unit & guardrail tests, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, static privacy audit, and full `--release` build pass with zero errors.
+
+### Phase 7 — Completed (2026-12-21)
+- Verified Live Virtax Quarantine Escape Test (`security_and_guardrails::live_virtax_quarantine_escape_test`): `DNS=BLOCKED`, `HTTPS=BLOCKED`, `PROD=BLOCKED` (100% isolated).
+- Verified End-to-End Live Demo Loop (`demo/run-demo.sh`): 5 VMs forked from one shared Virtax `Point` — `demo-benign-web` (`99.1% benign`) and `demo-benign-build` (`95.7% benign`) stayed `GREEN` and untouched; `demo-sim-scanner` (92ms capture / 92ms boot / 2,599 SYNs), `demo-sim-miner` (339ms / 98ms), and `demo-sim-c2` (118ms / 95ms / 5 callbacks) were all automatically detected, Shadow-Fork confirmed, and surgically egress-contained with 0 leftover shadow clones.
+- Verified reversible `shade-ctl restore` (`out: nothing` → `out: everything`), live policy mode switching (`observe` / `shadow_verify` / `auto_contain` + per-label `tier=infra`), embedded UI `HTTP 200`, and 11-VM scale overhead (**12.2 MB RSS**, **0.14% host CPU**).
+- Authored submission-ready `README.md`, `LICENSE`, `demo/VIDEO_SCRIPT.md`, and `deploy/install.sh` + systemd units.

@@ -30,7 +30,11 @@ use crate::window::VmWindowState;
 )]
 struct Args {
     /// Controller base URL (e.g. http://127.0.0.1:8480)
-    #[arg(long, env = "SHADE_CONTROLLER_URL", default_value = "http://127.0.0.1:8080")]
+    #[arg(
+        long,
+        env = "SHADE_CONTROLLER_URL",
+        default_value = "http://127.0.0.1:8080"
+    )]
     controller_url: String,
 
     /// Path to compiled shade_ebpf.o ELF object
@@ -86,7 +90,8 @@ struct Args {
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,shade=debug")),
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info,shade=debug")),
         )
         .init();
 
@@ -147,7 +152,9 @@ async fn main() -> anyhow::Result<()> {
                 Ok(vms) => {
                     // Guard against transient 1-tick empty BPF map reads while VMs are active
                     if vms.is_empty() && !tracked_vms.is_empty() {
-                        tracing::debug!("transient empty reconcile skipped; retaining active tracking");
+                        tracing::debug!(
+                            "transient empty reconcile skipped; retaining active tracking"
+                        );
                     } else {
                         let active_ifaces: Vec<(u32, bool)> = vms
                             .values()
@@ -218,10 +225,7 @@ async fn main() -> anyhow::Result<()> {
                 shadow_attempts_buf.push(SinkholeEvent {
                     timestamp: Utc::now(),
                     shadow_machine_id: Some(vm.machine_id.clone()),
-                    shadow_ip: vm
-                        .guest_ip
-                        .map(|ip| ip.to_string())
-                        .unwrap_or_default(),
+                    shadow_ip: vm.guest_ip.map(|ip| ip.to_string()).unwrap_or_default(),
                     kind,
                     dst_port: sa.dst_port,
                     dst_ip_hash: sa.dst_ip_hash,
@@ -292,9 +296,10 @@ async fn main() -> anyhow::Result<()> {
                 let features = state.build_feature_vector(pmu_available);
 
                 if let Some(ref csv_path) = args.record_csv {
-                    let matches_target = args.record_target.as_ref().is_none_or(|t| {
-                        vm.machine_id == *t || vm.name.starts_with(t.as_str())
-                    });
+                    let matches_target = args
+                        .record_target
+                        .as_ref()
+                        .is_none_or(|t| vm.machine_id == *t || vm.name.starts_with(t.as_str()));
                     if matches_target && !vm.is_shadow_clone {
                         let rec_label = vm
                             .labels

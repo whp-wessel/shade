@@ -3,9 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use shade_common::{
-    AuditEntry, EgressPolicy, EgressSnapshot, PolicyMode, Result, ShadeError,
-};
+use shade_common::{AuditEntry, EgressPolicy, EgressSnapshot, PolicyMode, Result, ShadeError};
 use uuid::Uuid;
 
 use crate::db::ShadeDb;

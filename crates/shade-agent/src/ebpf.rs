@@ -399,7 +399,10 @@ impl EbpfCollector {
             per_iface_peers.insert(ifindex, (ips, ports));
         }
         for (ifindex, cnt) in long_lived_counts {
-            per_iface.entry(ifindex).or_default().long_lived_low_bw_flows = cnt;
+            per_iface
+                .entry(ifindex)
+                .or_default()
+                .long_lived_low_bw_flows = cnt;
         }
 
         // 3. Read KVM_STATS deltas
@@ -431,7 +434,8 @@ impl EbpfCollector {
                     break;
                 };
                 if item.len() >= std::mem::size_of::<SynPulseRaw>() {
-                    let ev = unsafe { std::ptr::read_unaligned(item.as_ptr() as *const SynPulseRaw) };
+                    let ev =
+                        unsafe { std::ptr::read_unaligned(item.as_ptr() as *const SynPulseRaw) };
                     syn_pulses.push((ev.ifindex, ev.ts_ns, ev.dst_ip_hash));
                 }
             }
@@ -473,11 +477,7 @@ fn generate_boot_salt() -> u64 {
         let _ = f.read_exact(&mut buf);
     }
     let val = u64::from_ne_bytes(buf);
-    if val == 0 {
-        0x517cc1b727220a95
-    } else {
-        val
-    }
+    if val == 0 { 0x517cc1b727220a95 } else { val }
 }
 
 fn monotonic_ns() -> u64 {

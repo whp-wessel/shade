@@ -96,7 +96,8 @@ impl VmWindowState {
             self.ticks.pop_front();
         }
 
-        self.recent_peers_10s.push_back((peer_ips_1s, peer_ports_1s));
+        self.recent_peers_10s
+            .push_back((peer_ips_1s, peer_ports_1s));
         while self.recent_peers_10s.len() > 10 {
             self.recent_peers_10s.pop_front();
         }

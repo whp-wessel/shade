@@ -1,4 +1,5 @@
 /target
+/crates/shade-ebpf/target
 /ui/node_modules
 /ui/dist
 /ml/data/*.csv

@@ -16,7 +16,11 @@ use tracing_subscriber::EnvFilter;
 )]
 struct Args {
     /// Controller base URL to stream SinkholeEvents to
-    #[arg(long, env = "SHADE_CONTROLLER_URL", default_value = "http://127.0.0.1:8080")]
+    #[arg(
+        long,
+        env = "SHADE_CONTROLLER_URL",
+        default_value = "http://127.0.0.1:8080"
+    )]
     controller_url: String,
 
     /// Sinkhole bind IP address
@@ -28,7 +32,11 @@ struct Args {
     dns_port: u16,
 
     /// Synthetic IPv4 returned by the DNS sinkhole for all A queries
-    #[arg(long, env = "SHADE_SINKHOLE_SYNTHETIC_IP", default_value = "10.70.254.129")]
+    #[arg(
+        long,
+        env = "SHADE_SINKHOLE_SYNTHETIC_IP",
+        default_value = "10.70.254.129"
+    )]
     synthetic_ip: Ipv4Addr,
 
     /// Comma-separated TCP tarpit ports (Stratum, C2, HTTP, HTTPS, Exfil, catch-all)
@@ -52,7 +60,8 @@ struct Args {
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,shade=debug")),
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info,shade=debug")),
         )
         .init();
 

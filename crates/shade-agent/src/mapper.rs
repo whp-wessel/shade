@@ -52,11 +52,10 @@ impl HostMapper {
             if phase != "running" {
                 continue;
             }
-            let worker = m
-                .on
-                .as_ref()
-                .map(|w| w.to_string())
-                .unwrap_or_else(|| "unknown".into());
+            let worker =
+                m.on.as_ref()
+                    .map(|w| w.to_string())
+                    .unwrap_or_else(|| "unknown".into());
             if let Some(ref filter) = self.worker_name
                 && &worker != filter
             {

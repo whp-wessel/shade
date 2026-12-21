@@ -93,6 +93,7 @@ RUST_LOG=info ./target/release/shade-agent \
   > /tmp/shade-demo/agent.log 2>&1 &
 
 sleep 2
+./target/release/shade-ctl --url "$SHADE_URL" policy set observe --label tier=infra >/dev/null
 ./target/release/shade-ctl --url "$SHADE_URL" status
 
 echo "=== 3. Booting local mock-hub & capturing shared template Point ==="
@@ -100,6 +101,7 @@ HUB_DISK=$(vx disk copy "$BASE_DISK" --name demo-hub-disk --json | jq -r .id)
 vx disk wait "$HUB_DISK" >/dev/null
 HUB_VM=$(vx machine create "$HUB_DISK" --name demo-mock-hub --cpus 2 --memory 512M \
   --net "eth0=${PROD_NET}:${DEMO_MOCK_IP}" \
+  --label "tier=infra" \
   --label "shade.demo_infra=true" \
   --env WORKLOAD=mock-hub --wait --json -- /opt/shade-workloads/runner.sh mock-hub | jq -r .id)
 echo "  demo-mock-hub: $HUB_VM ($DEMO_MOCK_IP)"
