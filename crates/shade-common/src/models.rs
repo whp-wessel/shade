@@ -10,8 +10,19 @@ pub const LABEL_SHADE_ROLE: &str = "shade.role";
 pub const LABEL_SHADE_ROLE_SHADOW: &str = "shadow";
 pub const LABEL_SHADE_PARENT: &str = "shade.parent";
 pub const LABEL_SHADE_CASE: &str = "shade.case";
+/// Set by whoever forks a machine from a `Point`, so shade can compare it with its siblings.
+pub const LABEL_SHADE_POINT: &str = "shade.point";
 
-/// Five target classification classes (spec.md Section 5.3).
+/// The `Point` a machine was forked from. Virtax's own field names the `Point` a machine starts from
+/// next, so it is empty once the machine runs, and the label is the only record.
+pub fn source_point_id(
+    labels: &BTreeMap<String, String>,
+    starts_from: Option<String>,
+) -> Option<String> {
+    labels.get(LABEL_SHADE_POINT).cloned().or(starts_from)
+}
+
+/// Five target classification classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreatClass {
@@ -110,7 +121,7 @@ impl std::fmt::Display for RiskTier {
     }
 }
 
-/// Graduated enforcement policy modes (spec.md Section 5.5).
+/// Graduated enforcement policy modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PolicyMode {
@@ -153,7 +164,7 @@ pub struct TrackedNic {
     pub guest_ip: Option<IpAddr>,
 }
 
-/// Authoritative host-to-Virtax VM tracking entry (spec.md Section 5.1A).
+/// Authoritative host-to-Virtax VM tracking entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrackedVm {
     pub machine_id: String,
@@ -218,7 +229,7 @@ pub struct AlertRecord {
     pub message: String,
 }
 
-/// Shadow-Fork verification lifecycle phases (spec.md Section 5.4).
+/// Shadow-Fork verification lifecycle phases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ShadowPhase {
@@ -405,4 +416,24 @@ pub struct AuditEntry {
     pub machine_id: Option<String>,
     pub case_id: Option<String>,
     pub details: serde_json::Value,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_point_prefers_the_label_over_virtax() {
+        let mut labels = BTreeMap::new();
+        assert_eq!(source_point_id(&labels, None), None);
+        assert_eq!(
+            source_point_id(&labels, Some("pnt_next".into())).as_deref(),
+            Some("pnt_next")
+        );
+        labels.insert(LABEL_SHADE_POINT.into(), "pnt_template".into());
+        assert_eq!(
+            source_point_id(&labels, Some("pnt_next".into())).as_deref(),
+            Some("pnt_template")
+        );
+    }
 }

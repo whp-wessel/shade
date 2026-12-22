@@ -99,14 +99,14 @@ function CaseDetail({ c, shade, onOpen }: { c: ShadowCase; shade: Shade; onOpen:
   return (
     <article>
       <div className="flex flex-wrap items-end justify-between gap-x-10 gap-y-5">
-        <div className="flex flex-wrap items-end gap-x-10 gap-y-4">
+        <div className="flex min-w-0 flex-1 basis-160 flex-wrap items-end gap-x-10 gap-y-4">
           <div
             className={`display text-7xl tabular-nums sm:text-[8.5rem] sm:leading-[0.86] ${abuse ? "text-abuse" : ""}`}
           >
             {elapsed.toFixed(2)}
             <span className="ml-2 text-3xl tracking-normal sm:text-5xl">s</span>
           </div>
-          <div>
+          <div className="min-w-0 flex-1 basis-80">
             <h1 className="text-3xl font-medium tracking-tight" aria-live="polite">
               {headline}
             </h1>

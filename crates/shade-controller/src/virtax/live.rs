@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use shade_common::{
     EgressPolicy, EgressProtocol, EgressRuleSpec, LABEL_SHADE_CASE, LABEL_SHADE_PARENT,
-    LABEL_SHADE_ROLE, LABEL_SHADE_ROLE_SHADOW, PortRangeSpec, Result, ShadeError,
+    LABEL_SHADE_ROLE, LABEL_SHADE_ROLE_SHADOW, PortRangeSpec, Result, ShadeError, source_point_id,
 };
 use tokio::time::timeout;
 use virtax::{Action, Arrival, Client, Egress, Net, Ports, Protocol, RemoveDisks, Rule};
@@ -131,8 +131,8 @@ fn machine_from_virtax(m: virtax::Machine) -> MachineInfo {
             .map(|w| w.to_string())
             .unwrap_or_else(|| "unplaced".into()),
         phase: format!("{:?}", m.phase).to_lowercase(),
+        source_point_id: source_point_id(&m.labels, m.from.map(|p| p.to_string())),
         labels: m.labels,
-        source_point_id: m.from.map(|p| p.to_string()),
         cpus: m.shape.cpus,
         memory_bytes: m.shape.memory.get(),
         nets,

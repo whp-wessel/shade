@@ -112,8 +112,10 @@
 
 ### Phase 11 — Operator Web UI Redesign — Completed (2026-12-22)
 - **Design:** paper surfaces, night for the Cases view, orange only for abuse, bundled Instrument Sans and Commit Mono. `lucide-react` removed. `ui/src/App.tsx` split into `useShade.ts` (data and actions), `domain.ts` (tiers, wording, case log), `parts/` and `views/`.
-- **Added to Cases (spec 5.6):** top 3 trigger signals, original vs. baseline vs. copy, and an SVG drawing of the machine and its quarantined copy.
+- **Added to Cases:** top 3 trigger signals, original vs. baseline vs. copy, and an SVG drawing of the machine and its quarantined copy.
 - **Fixed:** failed operator actions now show the controller's error (they failed silently before), and privacy counters stay blank until the controller reports them (they showed `0` before).
 - **Controller:** `mime_for_path` serves `.woff2` as `font/woff2`. No API routes changed.
-- **Verified:** `cargo fmt --check`, `clippy` and 31/31 tests PASS; static privacy audit PASS; UI replayed from the recorded session at 1440 px and 390 px; keyboard, contrast, reduced-motion, sign-in and error checks PASS; real `shade-controller --mock-virtax` binary served the UI with live SSE. Not yet run against a live Virtax cluster.
+- **Verified:** `cargo fmt --check`, `clippy` and 31/31 tests PASS; static privacy audit PASS; UI replayed from the recorded session at 1440 px and 390 px; keyboard, contrast, reduced-motion, sign-in and error checks PASS; real `shade-controller --mock-virtax` binary served the UI with live SSE.
+- **Live run on `fleet-cairn`:** the full 6-VM demo driven through the dashboard in a browser. Sign-in, live updates, case times and counts, policy switch, restore, contain, manual fork and audit all matched the controller. `shade-ctl verify` 7/7 PASS. The host was heavily loaded (load average about 48 on 16 threads), so capture took 1 to 10 s in this run.
+- **Fixed after that run:** Virtax does not report which `Point` a running VM was forked from, so live VMs were compared with the whole fleet and listed as standalone. `shade` now reads a `shade.point` label, and the demo sets it.
 - **Caveats:** the verdict time in the case log is marked `~` because the API has no verdict timestamp.

@@ -155,6 +155,7 @@ spawn_demo_vm() {
     --net "eth0=${PROD_NET}" \
     --label "tier=${tier_label}" \
     --label "demo.workload=${workload}" \
+    --label "shade.point=${TPL_POINT}" \
     --wait --json | jq -r .id)
   vx machine exec "$mid" -- sh -c "MOCK_HOST=${DEMO_MOCK_IP} THREADS=2 ${extra_env} nohup /opt/shade-workloads/runner.sh ${workload} >/tmp/wl.log 2>&1 &" >/dev/null 2>&1 || true
   echo "  Spawned ${name} (${mid}) from shared Point ${TPL_POINT} [workload=${workload}]"

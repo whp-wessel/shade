@@ -7,7 +7,7 @@ use std::time::Duration;
 use aya::maps::{HashMap as BpfHashMap, Map, MapData};
 use shade_common::{
     LABEL_SHADE_CASE, LABEL_SHADE_PARENT, LABEL_SHADE_ROLE, LABEL_SHADE_ROLE_SHADOW, TrackedNic,
-    TrackedVm,
+    TrackedVm, source_point_id,
 };
 use tokio::time::timeout;
 use virtax::Client;
@@ -126,6 +126,8 @@ impl HostMapper {
             let shadow_parent_id = labels.get(LABEL_SHADE_PARENT).cloned();
             let shadow_case_id = labels.get(LABEL_SHADE_CASE).cloned();
 
+            let source_point_id = source_point_id(&labels, m.from.map(|p| p.to_string()));
+
             let machine_id = m.id.to_string();
             out.insert(
                 machine_id.clone(),
@@ -134,7 +136,7 @@ impl HostMapper {
                     name: m.name,
                     worker,
                     labels,
-                    source_point_id: m.from.map(|p| p.to_string()),
+                    source_point_id,
                     is_shadow_clone,
                     shadow_parent_id,
                     shadow_case_id,

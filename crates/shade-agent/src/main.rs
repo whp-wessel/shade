@@ -67,7 +67,7 @@ struct Args {
     #[arg(long, env = "SHADE_FILTER_WORKER")]
     filter_worker: Option<String>,
 
-    /// Emit interval in seconds (spec.md: 5s hop over 10s rolling window)
+    /// Emit interval in seconds (5s hop over 10s rolling window)
     #[arg(long, default_value_t = 5)]
     emit_interval_sec: u64,
 

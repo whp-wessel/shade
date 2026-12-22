@@ -85,7 +85,7 @@ All 6 tenant microVMs forked from a single shared Virtax `Point`, including our 
 | `demo-sim-scanner` | Real `Nmap 7.95` `-sT -T5` | `RED net_scanner (99.7%)` | **`CONFIRMED_ABUSE`** (`6,691` handshakes across `595` unique ports) → Surgically contained | **`4s`** |
 | `demo-sim-miner` | Real `XMRig 6.22.2` RandomX | `RED cryptominer (100.0%)` | **`CONFIRMED_ABUSE`** (`model_host = 82.2%`, `CPU 99.4%`, `HLT 0.00%`) → Surgically contained | **`15s`** |
 
-| Operational Metric | Target (`spec.md`) | Measured on `fleet-cairn` |
+| Operational Metric | Target | Measured on `fleet-cairn` |
 |---|---|---|
 | Pure-Rust Inference Latency (`shade-core`, 50 mixed non-zero vectors) | `< 1 ms` | **`~44–62 µs / window`** (Python↔Rust parity `max_diff = 1.15e-7`) |
 | Shadow-Fork Boot Latency (`shade-quarantine`) | `< 1.0s` | **`82 – 189 ms`** (combined capture+boot `184 – 482 ms` unloaded) |
@@ -167,11 +167,11 @@ source /tmp/shade-demo/demo.env
 ./target/release/shade-ctl verify
 bash demo/run-demo.sh --cleanup
 ```
+The demo labels each VM with `shade.point=<point id>`, because Virtax does not report which `Point` a running VM was forked from. Set the same label on your own VMs to have `shade` compare siblings of one `Point`. Without it, `shade` compares against the whole fleet.
 
 ### 4. Build & Test From a Fresh Clone (No Virtax Cluster Needed)
 ```bash
-(cd ui && npm ci && npm run build)         # Operator UI, embedded into shade-controller
-cargo build --workspace --release
+cargo build --workspace --release          # The built operator UI (ui/dist) is included; `just build-ui` rebuilds it
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
