@@ -1,5 +1,7 @@
 # `shade` — Zero-Inspection Abuse Classifier & Shadow-Fork Quarantine for Virtax
 
+**[Watch the 3-minute demo video](https://youtu.be/_FWkg4CvTEs)**
+
 > **Agentless, privacy-preserving abuse detection for Virtax microVMs using lock-free host-side eBPF/KVM/PMU physics, pure-Rust calibrated Two-Head Fusion (`shade-core`), and sub-second live-memory Shadow-Fork detonation into a transparent zero-payload sinkhole.**
 
 Built natively for **[Virtax](https://virtax.dev)** (`virtax 0.1.16` Rust SDK, TCX eBPF networking, and instant copy-on-write `Point` memory snapshots). Ready to run standalone today or embed directly inside `boxd-sh/virtax` via [`crates/shade-core`](crates/shade-core) and our 1-page [Upstream Integration RFC](docs/UPSTREAM_INTEGRATION.md).
