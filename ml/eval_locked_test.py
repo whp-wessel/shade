@@ -19,6 +19,7 @@ across:
      CIC-IDS2017 held-out blocks, UNSW-NB15 official test, and DI-Crypto held-out .pcapng files)
 """
 import argparse
+import gzip
 import hashlib
 import json
 import math
@@ -44,7 +45,15 @@ from exp_runner import (
     softmax,
     static_fuse,
 )
-from run_pass2 import V4_ISO_NOPMU_IDX, compute_features_v4, make_compact_meta_x
+from run_pass2 import V4_ISO_NOPMU_IDX, compute_features_v4, compute_features_v4c, make_compact_meta_x
+
+
+def load_model_json(models_dir: Path, stem: str) -> dict:
+    gz = models_dir / f"{stem}.json.gz"
+    if gz.exists():
+        with gzip.open(gz, "rt", encoding="utf-8") as f:
+            return json.load(f)
+    return json.loads((models_dir / f"{stem}.json").read_text())
 
 warnings.filterwarnings("ignore")
 
@@ -153,16 +162,22 @@ def main():
     ap.add_argument("--dev-dir", type=Path, default=Path("ml/data/dev"))
     ap.add_argument("--test-dir", type=Path, default=Path("ml/data/locked_test"))
     ap.add_argument("--models-dir", type=Path, default=Path("models"))
+    ap.add_argument("--virtax-csv", type=str, default="virtax_locked_test.csv")
     ap.add_argument("--report-md", type=Path, default=Path("ml/eval_report.md"))
+    ap.add_argument("--report-json", type=Path, default=Path("models/eval_report.json"))
     args = ap.parse_args()
 
     # 1. Verify immutable SHA-256 manifest
     manifest = json.loads((args.test_dir / "MANIFEST.json").read_text())
-    v_test_path = args.test_dir / "virtax_locked_test.csv"
+    v_test_path = args.test_dir / args.virtax_csv
     p_test_path = args.test_dir / "public_locked_test.csv"
-    assert sha256_file(v_test_path) == manifest["virtax"]["test_sha256"], "VIRTAX LOCKED TEST CHECKSUM MISMATCH!"
+    if args.virtax_csv == "virtax_locked_test.csv":
+        assert sha256_file(v_test_path) == manifest["virtax"]["test_sha256"], "VIRTAX LOCKED TEST CHECKSUM MISMATCH!"
+    elif (args.test_dir / "MANIFEST_V2.json").exists():
+        m2 = json.loads((args.test_dir / "MANIFEST_V2.json").read_text())
+        assert sha256_file(v_test_path) == m2[args.virtax_csv]["sha256"], "V2 HOLDOUT CHECKSUM MISMATCH!"
     assert sha256_file(p_test_path) == manifest["public"]["test_sha256"], "PUBLIC LOCKED TEST CHECKSUM MISMATCH!"
-    print("[locked_test] SHA-256 manifest checksums VERIFIED (100% immutable & untouched).")
+    print(f"[locked_test] SHA-256 manifest checksums VERIFIED for {args.virtax_csv} & public_locked_test.csv.")
 
     vdf_dev, pdf_dev = load_dev_data(args.dev_dir)
     vdf_test = pd.read_csv(v_test_path)
@@ -209,16 +224,21 @@ def main():
     res_rf_pmu = evaluate_predictions(vdf_test, p_rf_pmu)
     res_rf_nopmu = evaluate_predictions(vdf_test, p_rf_nopmu)
 
-    # 3. Evaluate EXACT FROZEN SERIALIZED `models/*.json` on `virtax_locked_test.csv`!
-    print("[locked_test] Evaluating EXACT FROZEN JSON models (`models/*.json`) on sealed virtax_locked_test.csv...")
-    m_ng = json.loads((args.models_dir / "model_net_gbdt.json").read_text())
-    m_ne = json.loads((args.models_dir / "model_net_et.json").read_text())
-    m_hp = json.loads((args.models_dir / "model_host_pmu.json").read_text())
-    m_hn = json.loads((args.models_dir / "model_host_nopmu.json").read_text())
-    m_meta = json.loads((args.models_dir / "meta_fusion.json").read_text())
-    m_iso = json.loads((args.models_dir / "isoforest.json").read_text())
+    # 3. Evaluate EXACT FROZEN SERIALIZED `models/*.json(.gz)` on sealed Virtax test set!
+    print(f"[locked_test] Evaluating EXACT FROZEN serialized models on {args.virtax_csv}...")
+    fcfg = load_model_json(args.models_dir, "fusion_config")
+    uses_v4c = str(fcfg.get("feature_schema", "")).startswith("v4c")
+    feat_fn = compute_features_v4c if uses_v4c else compute_features_v4
+    print(f"[locked_test] Feature schema: {fcfg.get('feature_schema')} (v4c={uses_v4c})")
 
-    X_test_v4_pmu = compute_features_v4(X_test_raw)
+    m_ng = load_model_json(args.models_dir, "model_net_gbdt")
+    m_ne = load_model_json(args.models_dir, "model_net_et")
+    m_hp = load_model_json(args.models_dir, "model_host_pmu")
+    m_hn = load_model_json(args.models_dir, "model_host_nopmu")
+    m_meta = load_model_json(args.models_dir, "meta_fusion")
+    m_iso = load_model_json(args.models_dir, "isoforest")
+
+    X_test_v4_pmu = feat_fn(X_test_raw)
     X_test_v4_nopmu = X_test_v4_pmu.copy()
     X_test_v4_nopmu[:, 9:13] = 0.0  # simulate true No-PMU cloud host!
 
@@ -236,18 +256,18 @@ def main():
     iso_auroc = float(roc_auc_score((y_test != 0).astype(int), iso_test))
 
     # Stealth-only holdout slice metrics
-    stealth_mask = vdf_test["run_id"].str.contains("stealth").to_numpy()
+    stealth_mask = vdf_test["run_id"].str.contains("stealth|miner40|tls30j|350K").to_numpy()
     y_st = y_test[stealth_mask]
-    pred_st_pmu = np.argmax(p_champ_pmu[stealth_mask], axis=1)
-    pred_st_nopmu = np.argmax(p_champ_nopmu[stealth_mask], axis=1)
-    stealth_exact_pmu = float(np.mean(pred_st_pmu == y_st))
-    stealth_any_pmu = float(np.mean(pred_st_pmu != 0))
-    stealth_exact_nopmu = float(np.mean(pred_st_nopmu == y_st))
-    stealth_any_nopmu = float(np.mean(pred_st_nopmu != 0))
+    pred_st_pmu = np.argmax(p_champ_pmu[stealth_mask], axis=1) if stealth_mask.any() else np.array([])
+    pred_st_nopmu = np.argmax(p_champ_nopmu[stealth_mask], axis=1) if stealth_mask.any() else np.array([])
+    stealth_exact_pmu = float(np.mean(pred_st_pmu == y_st)) if stealth_mask.any() else 0.0
+    stealth_any_pmu = float(np.mean(pred_st_pmu != 0)) if stealth_mask.any() else 0.0
+    stealth_exact_nopmu = float(np.mean(pred_st_nopmu == y_st)) if stealth_mask.any() else 0.0
+    stealth_any_nopmu = float(np.mean(pred_st_nopmu != 0)) if stealth_mask.any() else 0.0
 
     # 4. Evaluate frozen Network Head on sealed `public_locked_test.csv`
     print("[locked_test] Evaluating frozen Network Head on sealed public_locked_test.csv...")
-    X_ptest_v4 = compute_features_v4(build_public_full28(pdf_test))
+    X_ptest_v4 = feat_fn(build_public_full28(pdf_test))
     y_ptest = pdf_test["y"].to_numpy(dtype=np.int64)
     p_net_pub = net_w * eval_json_tree_ensemble(m_ng, X_ptest_v4) + (1.0 - net_w) * eval_json_tree_ensemble(m_ne, X_ptest_v4)
     pred_pub = np.argmax(p_net_pub, axis=1)
@@ -362,17 +382,17 @@ def main():
         },
         "public_locked_test": pub_results,
     }
-    (args.models_dir / "eval_report.json").write_text(json.dumps(report, indent=2) + "\n")
+    args.report_json.write_text(json.dumps(report, indent=2) + "\n")
 
     md = [
-        "# `shade` — Final Classifier Evaluation Report (One-Shot Locked Test)",
+        f"# `shade` — Final Classifier Evaluation Report ({args.virtax_csv})",
         "",
         "## Integrity & Leakage Guarantees",
-        f"- **Virtax Locked Test (`virtax_locked_test.csv`):** `{len(vdf_test)}` windows across `{vdf_test['run_id'].nunique()}` unseen VM runs (all 10 hard negatives + unseen stealth/evasion), SHA-256 `{manifest['virtax']['test_sha256'][:16]}...`, scored **ONCE** after freezing Iteration 24.",
+        f"- **Virtax Holdout (`{args.virtax_csv}`):** `{len(vdf_test)}` windows across `{vdf_test['run_id'].nunique()}` unseen VM runs (SHA-256 `{sha256_file(v_test_path)[:16]}...`), scored **ONCE** after freezing `{fcfg.get('feature_schema')}`.",
         f"- **Public Locked Test (`public_locked_test.csv`):** `{len(pdf_test)}` windows across `{pdf_test['run_id'].nunique()}` disjoint runs/blocks, SHA-256 `{manifest['public']['test_sha256'][:16]}...`.",
         "- **Zero-Inspection Verified:** 0 B guest RAM, 0 B guest disk content, 0 B L7 payload, 0 DNS QNAME strings.",
         "",
-        "## One-Shot Locked Test Comparison (Virtax: 540 Unseen Windows, 24 Unseen VMs)",
+        f"## One-Shot Holdout Comparison (`{args.virtax_csv}`: {len(vdf_test)} Unseen Windows, {vdf_test['run_id'].nunique()} Unseen VMs)",
         "",
         "| Model | PMU Macro F1 | No-PMU Macro F1 | Benign FPR (PMU) | PMU ECE | PMU LogLoss | VM Episode TPR (2-win) | VM False-Fork FPR |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",

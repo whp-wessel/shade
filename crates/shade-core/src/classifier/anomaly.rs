@@ -8,7 +8,9 @@ use crate::io::read_json_or_gz;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 enum IsoNode {
-    Leaf { n: usize },
+    Leaf {
+        n: usize,
+    },
     Split {
         f: usize,
         thr: f64,
@@ -65,7 +67,11 @@ impl IsolationForest {
                     IsoNode::Split { f, thr, l, r } => {
                         let val = features.get(*f).copied().unwrap_or(0.0);
                         let clean = if val.is_finite() { val } else { 0.0 };
-                        idx = if (clean as f32) <= (*thr as f32) { *l } else { *r };
+                        idx = if (clean as f32) <= (*thr as f32) {
+                            *l
+                        } else {
+                            *r
+                        };
                         depth += 1;
                         if depth > 64 {
                             path_sum += depth as f64;

@@ -81,7 +81,10 @@ impl MetaFusionModel {
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
         let raw = read_json_or_gz(path.as_ref(), "meta_fusion")?;
         serde_json::from_str(&raw).map_err(|e| {
-            ShadeError::Classifier(format!("parse meta_fusion {}: {e}", path.as_ref().display()))
+            ShadeError::Classifier(format!(
+                "parse meta_fusion {}: {e}",
+                path.as_ref().display()
+            ))
         })
     }
 
@@ -146,7 +149,10 @@ mod tests {
             nopmu: head,
         };
         let p = model.predict_fused(&[0.85, 0.05, 0.03, 0.04, 0.03], 0.96, true);
-        assert!(p[1] > 0.7, "expected host miner specialist to fire, got {p:?}");
+        assert!(
+            p[1] > 0.7,
+            "expected host miner specialist to fire, got {p:?}"
+        );
         let sum: f64 = p.iter().sum();
         assert!((sum - 1.0).abs() < 1e-9);
     }

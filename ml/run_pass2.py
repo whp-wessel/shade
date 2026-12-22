@@ -160,6 +160,22 @@ def compute_features_v4(X_raw: np.ndarray) -> np.ndarray:
     )
 
 
+def compute_features_v4c(X_raw: np.ndarray) -> np.ndarray:
+    """Clean `v4c` 31-feature transform (exact 1:1 match to Rust `FeatureVector::to_v4c_array`).
+    Gates `net_iat_cv_60s` (col 24 -> 1.0) and `beacon_active_score` (col 30 -> 0.0)
+    strictly on active outbound traffic `(eg_bps >= 15.0 & pps >= 0.15) | syn_ack > 0.0`
+    so silent 10s gaps on idle/housekeeping VMs never trigger false c2_beacon alerts."""
+    X = sanitize_array(np.asarray(X_raw, dtype=np.float64))
+    out = compute_features_v4(X)
+    eg_bps = np.maximum(0.0, X[:, 15])
+    pps = np.maximum(0.0, X[:, 18])
+    syn_ack = np.maximum(0.0, X[:, 21])
+    active_outbound = ((eg_bps >= 15.0) & (pps >= 0.15)) | (syn_ack > 0.0)
+    out[~active_outbound, 24] = 1.0
+    out[~active_outbound, 30] = 0.0
+    return out
+
+
 def v4_net_mono(cls_idx: int) -> list[int]:
     """Physics monotonic constraints over V4_NET_IDX (indices 13..31 -> local 0..18). Zero eg_bps shortcut!"""
     m = [0] * len(V4_NET_IDX)

@@ -1,0 +1,484 @@
+{
+  "locked_test_manifest": {
+    "public": {
+      "dev_rows": 16452,
+      "dev_runs": 6336,
+      "test_rows": 7434,
+      "test_runs": 1754,
+      "test_sha256": "2cdf3ef182b41740bc8da6d533f40ff5260ceb6d75c9f3145b79bdaa6215353b",
+      "test_label_counts": {
+        "benign": 4259,
+        "net_scanner": 1979,
+        "c2_beacon": 1181,
+        "cryptominer": 15
+      }
+    },
+    "virtax": {
+      "dev_rows": 2028,
+      "dev_runs": 90,
+      "test_rows": 540,
+      "test_runs": 24,
+      "test_sha256": "d975978809564408a885bd9d0eeba44bfe9667580c945f70f6b1c3b2d6fa1446",
+      "test_label_counts": {
+        "benign": 274,
+        "cryptominer": 67,
+        "net_scanner": 67,
+        "data_exfil": 66,
+        "c2_beacon": 66
+      }
+    }
+  },
+  "baselines_on_locked_test": {
+    "simple_logreg_raw28": {
+      "macro_f1": 0.23876,
+      "benign_fpr": 0.08602,
+      "ece": 0.10239,
+      "log_loss": 0.25258,
+      "hysteresis": {
+        "benign_runs": 10,
+        "benign_false_forks": 2,
+        "vm_false_fork_fpr": 0.2,
+        "false_fork_runs": [
+          "v2hold_ai_llama(benign-ai-cpu->cryptominer)",
+          "v2hold_poller(benign-dev-poller->net_scanner)"
+        ],
+        "abuse_runs": 0,
+        "abuse_detected": 0,
+        "vm_abuse_tpr": 0.0,
+        "vm_exact_class_tpr": 0.0,
+        "missed_abuse_runs": []
+      }
+    },
+    "prototype_rf_raw28": {
+      "pmu_macro_f1": 1.0,
+      "nopmu_macro_f1": 1.0,
+      "pmu_benign_fpr": 0.0,
+      "pmu_ece": 0.10077,
+      "pmu_log_loss": 0.11359,
+      "pmu_hysteresis": {
+        "benign_runs": 10,
+        "benign_false_forks": 0,
+        "vm_false_fork_fpr": 0.0,
+        "false_fork_runs": [],
+        "abuse_runs": 0,
+        "abuse_detected": 0,
+        "vm_abuse_tpr": 0.0,
+        "vm_exact_class_tpr": 0.0,
+        "missed_abuse_runs": []
+      }
+    }
+  },
+  "frozen_champion_locked_test": {
+    "pmu": {
+      "n_windows": 186,
+      "n_errors": 0,
+      "macro_f1": 1.0,
+      "worst_f1_class": "benign",
+      "worst_class_f1": 1.0,
+      "worst_recall_class": "benign",
+      "worst_class_recall": 1.0,
+      "overall_benign_fpr": 0.0,
+      "max_workload_fpr": 0.0,
+      "calibration": {
+        "ece": 0.01476,
+        "bin_abuse_ece": 0.01476,
+        "mid_band_gap": 0.32732,
+        "mid_band_n": 2,
+        "mce": 0.32732,
+        "brier": 0.0035,
+        "log_loss": 0.0159,
+        "bins": [
+          {
+            "bin": "[0.6,0.7]",
+            "count": 2,
+            "avg_conf": 0.6727,
+            "avg_acc": 1.0,
+            "gap": 0.3273
+          },
+          {
+            "bin": "[0.7,0.8]",
+            "count": 1,
+            "avg_conf": 0.7233,
+            "avg_acc": 1.0,
+            "gap": 0.2767
+          },
+          {
+            "bin": "[0.8,0.9]",
+            "count": 1,
+            "avg_conf": 0.8953,
+            "avg_acc": 1.0,
+            "gap": 0.1047
+          },
+          {
+            "bin": "[0.9,1.0]",
+            "count": 182,
+            "avg_conf": 0.9906,
+            "avg_acc": 1.0,
+            "gap": 0.0094
+          }
+        ]
+      },
+      "hysteresis": {
+        "benign_runs": 10,
+        "benign_false_forks": 0,
+        "vm_false_fork_fpr": 0.0,
+        "false_fork_runs": [],
+        "abuse_runs": 0,
+        "abuse_detected": 0,
+        "vm_abuse_tpr": 0.0,
+        "vm_exact_class_tpr": 0.0,
+        "missed_abuse_runs": []
+      },
+      "per_class": {
+        "benign": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "support": 186
+        },
+        "cryptominer": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 0
+        },
+        "net_scanner": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 0
+        },
+        "c2_beacon": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 0
+        },
+        "data_exfil": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 0
+        }
+      },
+      "hard_neg_fpr": {
+        "benign-ai-cpu": {
+          "windows": 19,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-backup": {
+          "windows": 18,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-build": {
+          "windows": 18,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-cargo": {
+          "windows": 19,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-compress": {
+          "windows": 19,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-db": {
+          "windows": 19,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-dev-poller": {
+          "windows": 18,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-idle": {
+          "windows": 19,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-idle-os": {
+          "windows": 19,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-web": {
+          "windows": 18,
+          "fp": 0,
+          "fpr": 0.0
+        }
+      },
+      "abuse_wl_recall": {},
+      "confusion_matrix": [
+        [
+          186,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      "confident_errors": []
+    },
+    "nopmu": {
+      "n_windows": 186,
+      "n_errors": 0,
+      "macro_f1": 1.0,
+      "worst_f1_class": "benign",
+      "worst_class_f1": 1.0,
+      "worst_recall_class": "benign",
+      "worst_class_recall": 1.0,
+      "overall_benign_fpr": 0.0,
+      "max_workload_fpr": 0.0,
+      "calibration": {
+        "ece": 0.01412,
+        "bin_abuse_ece": 0.01412,
+        "mid_band_gap": 0.33185,
+        "mid_band_n": 2,
+        "mce": 0.33185,
+        "brier": 0.00348,
+        "log_loss": 0.01527,
+        "bins": [
+          {
+            "bin": "[0.6,0.7]",
+            "count": 2,
+            "avg_conf": 0.6681,
+            "avg_acc": 1.0,
+            "gap": 0.3319
+          },
+          {
+            "bin": "[0.7,0.8]",
+            "count": 1,
+            "avg_conf": 0.7195,
+            "avg_acc": 1.0,
+            "gap": 0.2805
+          },
+          {
+            "bin": "[0.9,1.0]",
+            "count": 183,
+            "avg_conf": 0.9908,
+            "avg_acc": 1.0,
+            "gap": 0.0092
+          }
+        ]
+      },
+      "hysteresis": {
+        "benign_runs": 10,
+        "benign_false_forks": 0,
+        "vm_false_fork_fpr": 0.0,
+        "false_fork_runs": [],
+        "abuse_runs": 0,
+        "abuse_detected": 0,
+        "vm_abuse_tpr": 0.0,
+        "vm_exact_class_tpr": 0.0,
+        "missed_abuse_runs": []
+      },
+      "per_class": {
+        "benign": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "support": 186
+        },
+        "cryptominer": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 0
+        },
+        "net_scanner": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 0
+        },
+        "c2_beacon": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 0
+        },
+        "data_exfil": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 0
+        }
+      },
+      "hard_neg_fpr": {
+        "benign-ai-cpu": {
+          "windows": 19,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-backup": {
+          "windows": 18,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-build": {
+          "windows": 18,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-cargo": {
+          "windows": 19,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-compress": {
+          "windows": 19,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-db": {
+          "windows": 19,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-dev-poller": {
+          "windows": 18,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-idle": {
+          "windows": 19,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-idle-os": {
+          "windows": 19,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-web": {
+          "windows": 18,
+          "fp": 0,
+          "fpr": 0.0
+        }
+      },
+      "abuse_wl_recall": {},
+      "confusion_matrix": [
+        [
+          186,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      "confident_errors": []
+    },
+    "iso_ood_auroc": NaN,
+    "stealth_holdout": {
+      "windows": 0,
+      "pmu_exact_recall": 0.0,
+      "pmu_any_abuse_recall": 0.0,
+      "nopmu_exact_recall": 0.0,
+      "nopmu_any_abuse_recall": 0.0
+    }
+  },
+  "public_locked_test": {
+    "CTU-13 (Locked Scenarios 50 & 52)": {
+      "windows": 1409,
+      "classes": [
+        "benign",
+        "c2_beacon"
+      ],
+      "macro_f1_present": 0.827,
+      "abuse_recall": 0.8272,
+      "benign_fpr": 0.1613
+    },
+    "CIC-IDS2017 (Locked Final 20% Blocks)": {
+      "windows": 2150,
+      "classes": [
+        "benign",
+        "net_scanner",
+        "c2_beacon"
+      ],
+      "macro_f1_present": 0.8935,
+      "abuse_recall": 1.0,
+      "benign_fpr": 0.0464
+    },
+    "UNSW-NB15 (Official Test \u2014 Unseen Domain!)": {
+      "windows": 3839,
+      "classes": [
+        "benign",
+        "net_scanner",
+        "c2_beacon"
+      ],
+      "macro_f1_present": 0.3153,
+      "abuse_recall": 0.4939,
+      "benign_fpr": 0.1233
+    },
+    "DI-Crypto (Locked .pcapng: xmr-nanopool & cgminer.g2)": {
+      "windows": 15,
+      "classes": [
+        "cryptominer"
+      ],
+      "exact_recall": 0.8,
+      "any_abuse_recall": 1.0
+    }
+  }
+}

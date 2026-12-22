@@ -231,7 +231,11 @@ impl TreeEnsemble {
                         let raw_val = features.get(*f).copied().unwrap_or(0.0);
                         let val = if raw_val.is_finite() { raw_val } else { 0.0 };
                         // Match scikit-learn's internal float32 split comparison bit-for-bit
-                        idx = if (val as f32) <= (*thr as f32) { *l } else { *r };
+                        idx = if (val as f32) <= (*thr as f32) {
+                            *l
+                        } else {
+                            *r
+                        };
                         depth += 1;
                         if depth > 64 {
                             break;
@@ -263,10 +267,7 @@ impl TreeEnsemble {
 }
 
 pub fn softmax5(logits: &[f64; 5]) -> [f64; 5] {
-    let max_l = logits
-        .iter()
-        .copied()
-        .fold(f64::NEG_INFINITY, f64::max);
+    let max_l = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let mut exps = [0.0_f64; 5];
     let mut sum = 0.0_f64;
     for (o, &l) in exps.iter_mut().zip(logits.iter()) {
@@ -341,7 +342,11 @@ mod tests {
         let mut scan = [0.0; FEATURE_COUNT];
         scan[21] = 12.0;
         let p = ens.predict(&scan);
-        assert!(p.probs[2] > 0.90, "expected scanner > 0.90, got {:?}", p.probs);
+        assert!(
+            p.probs[2] > 0.90,
+            "expected scanner > 0.90, got {:?}",
+            p.probs
+        );
         assert!(p.feature_weights[21] > 0.0);
     }
 }

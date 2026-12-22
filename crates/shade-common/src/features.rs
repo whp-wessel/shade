@@ -9,20 +9,20 @@ pub const V4_FEATURE_COUNT: usize = 31;
 /// Ordered `v4b` engineered feature names (exact 1:1 parity with `ml/train.py` & `ml/run_pass2.py`).
 pub const V4_FEATURE_NAMES: [&str; V4_FEATURE_COUNT] = [
     // Host No-PMU (0..9)
-    "cpu_util_mean_10s",            // 0
-    "cpu_util_mean_60s",            // 1
-    "cpu_sustained_high_sec",       // 2
-    "cpu_cv",                       // 3
-    "cpu_burst_ratio",              // 4
-    "log_kvm_exit_rate",            // 5
-    "kvm_hlt_ratio",                // 6
-    "kvm_io_exit_ratio",            // 7
-    "log_kvm_ept_rate",             // 8
+    "cpu_util_mean_10s",      // 0
+    "cpu_util_mean_60s",      // 1
+    "cpu_sustained_high_sec", // 2
+    "cpu_cv",                 // 3
+    "cpu_burst_ratio",        // 4
+    "log_kvm_exit_rate",      // 5
+    "kvm_hlt_ratio",          // 6
+    "kvm_io_exit_ratio",      // 7
+    "log_kvm_ept_rate",       // 8
     // Host PMU-only (9..13)
-    "pmu_ipc",                      // 9
-    "pmu_llc_miss_ratio",           // 10
-    "pmu_branch_miss_ratio",        // 11
-    "pmu_llc_per_ipc",              // 12
+    "pmu_ipc",               // 9
+    "pmu_llc_miss_ratio",    // 10
+    "pmu_branch_miss_ratio", // 11
+    "pmu_llc_per_ipc",       // 12
     // Network (13..31)
     "log_net_egress_bps",           // 13
     "log_net_ingress_bps",          // 14
@@ -47,7 +47,7 @@ pub const V4_FEATURE_NAMES: [&str; V4_FEATURE_COUNT] = [
 /// Primary raw feature index (0..28) corresponding to each `v4b` feature (for UI explainability).
 pub const V4_TO_RAW_INDEX: [usize; V4_FEATURE_COUNT] = [
     0, 2, 3, 1, 0, 4, 5, 6, 7, // Host No-PMU
-    8, 9, 10, 9,               // Host PMU
+    8, 9, 10, 9, // Host PMU
     15, 16, 17, 18, 19, 20, 20, 21, 22, 23, 24, 25, 26, 27, 17, 17, 21, 25, // Network
 ];
 

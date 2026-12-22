@@ -192,7 +192,11 @@ impl TwoHeadClassifier {
 
     /// Pure stateless probability prediction (no hysteresis/normalizer mutation).
     /// Used by Python↔Rust bit-for-bit parity tests, `evaluate()`, and Shadow-Fork host verification.
-    pub fn predict_stateless(&self, pmu_available: bool, fv: &FeatureVector) -> StatelessPrediction {
+    pub fn predict_stateless(
+        &self,
+        pmu_available: bool,
+        fv: &FeatureVector,
+    ) -> StatelessPrediction {
         let arr28 = fv.to_array();
         let v4 = if self.uses_v4c() {
             fv.to_v4c_array(pmu_available)
@@ -226,7 +230,10 @@ impl TwoHeadClassifier {
             }
             (Some(m), None) | (None, Some(m)) => {
                 let pred = m.predict_slice(feat_slice);
-                (pred.probs, map_weights_to_raw(&pred.feature_weights, use_v4))
+                (
+                    pred.probs,
+                    map_weights_to_raw(&pred.feature_weights, use_v4),
+                )
             }
             (None, None) => heuristic_net_fallback(fv),
         };
@@ -239,7 +246,10 @@ impl TwoHeadClassifier {
         let (p_host, host_raw_w) = match host_model {
             Some(m) => {
                 let pred = m.predict_slice(feat_slice);
-                (pred.probs, map_weights_to_raw(&pred.feature_weights, use_v4))
+                (
+                    pred.probs,
+                    map_weights_to_raw(&pred.feature_weights, use_v4),
+                )
             }
             None => heuristic_host_fallback(fv, pmu_available),
         };

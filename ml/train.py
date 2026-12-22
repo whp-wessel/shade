@@ -17,6 +17,7 @@ Exports compact, zero-dependency pure-Rust JSON models to `models/`:
   8. `models/parity_vectors.json`  — 200 dev rows (PMU + No-PMU) + 26 stress cases for `< 1e-4` Rust parity gate
 """
 import argparse
+import gzip
 import json
 import math
 import warnings
@@ -48,7 +49,7 @@ from run_pass2 import (
     V4_ISO_NOPMU_IDX,
     V4_NET_IDX,
     V4OvRNetLGB,
-    compute_features_v4,
+    compute_features_v4c,
     make_compact_meta_x,
 )
 
@@ -214,11 +215,11 @@ def main():
 
     vdf, pdf = load_dev_data(args.dev_dir)
     X_v_raw = vdf[RAW_FEATURES].to_numpy(dtype=np.float64)
-    X_v = compute_features_v4(X_v_raw)
+    X_v = compute_features_v4c(X_v_raw)
     y_v = vdf["y"].to_numpy(dtype=np.int64)
     g_v = vdf["run_id"].to_numpy()
 
-    X_p = compute_features_v4(build_public_full28(pdf))
+    X_p = compute_features_v4c(build_public_full28(pdf))
     y_p = pdf["y"].to_numpy(dtype=np.int64)
     p_mask = ~pdf["source"].str.startswith("unsw_").to_numpy()
     X_p_use, y_p_use = X_p[p_mask], y_p[p_mask]
@@ -319,41 +320,44 @@ def main():
     ).fit(benign_iso_X)
     benign_iso_scores = -final_iso.score_samples(benign_iso_X)
 
-    # 3. Export all JSON artifacts cleanly
+    # 3. Export compact minified `.json.gz` artifacts (>10x smaller for upstream Virtax vendoring!)
     args.models_dir.mkdir(parents=True, exist_ok=True)
-    # Remove stale legacy model_net.json so engine cleanly loads model_net_gbdt + model_net_et
-    legacy_net = args.models_dir / "model_net.json"
-    if legacy_net.exists():
-        legacy_net.unlink()
+    for stale in [
+        "model_net.json",
+        "model_net_gbdt.json",
+        "model_net_et.json",
+        "model_host_pmu.json",
+        "model_host_nopmu.json",
+        "isoforest.json",
+        "meta_fusion.json",
+    ]:
+        p_old = args.models_dir / stale
+        if p_old.exists():
+            p_old.unlink()
 
-    (args.models_dir / "model_net_gbdt.json").write_text(
-        json.dumps(export_ovr_lgb_to_json(final_net_gbdt, V4_NET_IDX, "network_gbdt"))
-    )
-    (args.models_dir / "model_net_et.json").write_text(
-        json.dumps(export_sklearn_forest_to_json(final_net_et, V4_NET_IDX, "network_et", is_binary=False))
-    )
-    (args.models_dir / "model_host_pmu.json").write_text(
-        json.dumps(export_sklearn_forest_to_json(final_host_pmu, V4_HOST_PMU_IDX, "host_pmu_specialist", is_binary=True))
-    )
-    (args.models_dir / "model_host_nopmu.json").write_text(
-        json.dumps(export_sklearn_forest_to_json(final_host_nopmu, V4_HOST_NOPMU_IDX, "host_nopmu_specialist", is_binary=True))
-    )
-    (args.models_dir / "isoforest.json").write_text(
-        json.dumps(export_isoforest_to_json(final_iso, benign_iso_scores))
-    )
+    def write_gz(filename: str, obj: dict) -> None:
+        raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+        with gzip.open(args.models_dir / filename, "wb", compresslevel=9) as f:
+            f.write(raw)
+
+    write_gz("model_net_gbdt.json.gz", export_ovr_lgb_to_json(final_net_gbdt, V4_NET_IDX, "network_gbdt"))
+    write_gz("model_net_et.json.gz", export_sklearn_forest_to_json(final_net_et, V4_NET_IDX, "network_et", is_binary=False))
+    write_gz("model_host_pmu.json.gz", export_sklearn_forest_to_json(final_host_pmu, V4_HOST_PMU_IDX, "host_pmu_specialist", is_binary=True))
+    write_gz("model_host_nopmu.json.gz", export_sklearn_forest_to_json(final_host_nopmu, V4_HOST_NOPMU_IDX, "host_nopmu_specialist", is_binary=True))
+    write_gz("isoforest.json.gz", export_isoforest_to_json(final_iso, benign_iso_scores))
 
     meta_json = {
-        "schema": "v4b_dual_6dim",
+        "schema": "v4c_dual_6dim",
         "net_lgb_weight": NET_LGB_WEIGHT,
         "clip_eps": CLIP_EPS,
         "pmu": export_meta_head(scp_final, mp_final, T_pmu),
         "nopmu": export_meta_head(scn_final, mn_final, T_nopmu),
     }
-    (args.models_dir / "meta_fusion.json").write_text(json.dumps(meta_json, indent=2))
+    write_gz("meta_fusion.json.gz", meta_json)
 
     benign_raw = X_v_raw[y_v == 0]
     fusion_cfg = {
-        "feature_schema": "v4b_31",
+        "feature_schema": "v4c_31",
         "specialist_binary_host": True,
         "classes": CLASSES,
         "fusion_weights": {
@@ -374,7 +378,7 @@ def main():
 
     # 4. Generate bit-for-bit Python <-> Rust parity vectors (200 dev rows + 26 stress cases — ZERO test rows!)
     def predict_py(Xq_raw, pmu=True):
-        Xq = compute_features_v4(Xq_raw)
+        Xq = compute_features_v4c(Xq_raw)
         if not pmu:
             Xq[:, 9:13] = 0.0
         pnl = final_net_gbdt.predict_proba(Xq[:, V4_NET_IDX])
@@ -423,12 +427,17 @@ def main():
                 "py_iso_raw": float(iso_r[0]),
             }
         )
-    (args.models_dir / "parity_vectors.json").write_text(json.dumps(parity_cases))
+    (args.models_dir / "parity_vectors.json").write_text(json.dumps(parity_cases, separators=(",", ":")))
 
     sp, st, _ = evaluate_hardened_stress_suite(lambda xq, pmu=True: predict_py(xq, pmu=pmu)[2])
-    print(f"[train] Exported all 7 pure-Rust JSON artifacts + {len(parity_cases)} parity vectors to {args.models_dir}/ (Stress={sp}/{st})")
-    for p in sorted(args.models_dir.glob("*.json")):
-        print(f"  {p.name:28s} {p.stat().st_size / 1024:8.1f} KB")
+    print(f"[train] Exported compact .json.gz pure-Rust artifacts + {len(parity_cases)} parity vectors to {args.models_dir}/ (Stress={sp}/{st})")
+    tot_kb = 0.0
+    for p in sorted(args.models_dir.iterdir()):
+        if p.name.endswith(".json") or p.name.endswith(".json.gz"):
+            kb = p.stat().st_size / 1024
+            tot_kb += kb
+            print(f"  {p.name:30s} {kb:8.1f} KB")
+    print(f"  TOTAL models/ size: {tot_kb:8.1f} KB")
 
 
 if __name__ == "__main__":
