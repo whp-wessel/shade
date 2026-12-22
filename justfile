@@ -4,11 +4,13 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 build:
     cargo build --workspace --release
 
-# Compile C CO-RE eBPF object (Linux with clang + BTF)
+# Compile C CO-RE eBPF object (Linux x86_64 or aarch64 with clang + BTF)
 build-ebpf:
     mkdir -p crates/shade-ebpf/target
     bpftool btf dump file /sys/kernel/btf/vmlinux format c > crates/shade-ebpf/target/vmlinux.h
-    clang -O2 -g -target bpf -D__TARGET_ARCH_x86 -I crates/shade-ebpf/target \
+    arch_flag="-D__TARGET_ARCH_x86"; \
+    if [ "$(uname -m)" = "aarch64" ] || [ "$(uname -m)" = "arm64" ]; then arch_flag="-D__TARGET_ARCH_arm64"; fi; \
+    clang -O2 -g -target bpf ${arch_flag} -I crates/shade-ebpf/target \
         -c crates/shade-ebpf/src/shade_ebpf.c -o crates/shade-ebpf/target/shade_ebpf.o
 
 # Build React + Tailwind operator UI

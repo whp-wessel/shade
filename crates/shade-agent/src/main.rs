@@ -4,9 +4,10 @@ mod mapper;
 mod pmu;
 mod window;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -18,10 +19,10 @@ use shade_common::{
 use tracing_subscriber::EnvFilter;
 
 use crate::compute::{ComputeCollector, read_host_free_ram_ratio};
-use crate::ebpf::EbpfCollector;
+use crate::ebpf::{EbpfCollector, TransparentSinkholeConfig};
 use crate::mapper::HostMapper;
 use crate::pmu::PmuCollector;
-use crate::window::VmWindowState;
+use crate::window::{EbpfTickSample, VmWindowState};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -41,13 +42,21 @@ struct Args {
     #[arg(long, env = "SHADE_INGEST_KEY")]
     ingest_key: Option<String>,
 
-    /// Path to compiled shade_ebpf.o ELF object
-    #[arg(
-        long,
-        env = "SHADE_EBPF_OBJ",
-        default_value = "crates/shade-ebpf/target/shade_ebpf.o"
-    )]
-    ebpf_obj: PathBuf,
+    /// Optional path to compiled shade_ebpf.o ELF object (uses embedded binary ELF when omitted)
+    #[arg(long, env = "SHADE_EBPF_OBJ")]
+    ebpf_obj: Option<PathBuf>,
+
+    /// Optional transparent quarantine sinkhole IPv4 (e.g. 198.18.254.1) for shadow-only eBPF DNAT
+    #[arg(long, env = "SHADE_SINKHOLE_IP")]
+    sinkhole_ip: Option<Ipv4Addr>,
+
+    /// Transparent sinkhole DNS port
+    #[arg(long, env = "SHADE_SINKHOLE_DNS_PORT", default_value_t = 5353)]
+    sinkhole_dns_port: u16,
+
+    /// Transparent sinkhole catch-all TCP tarpit port
+    #[arg(long, env = "SHADE_SINKHOLE_TCP_PORT", default_value_t = 19443)]
+    sinkhole_tcp_port: u16,
 
     /// Worker name identifier
     #[arg(long, env = "SHADE_WORKER_NAME", default_value = "worker-0")]
@@ -81,7 +90,7 @@ struct Args {
     #[arg(long)]
     record_target: Option<String>,
 
-    /// Optional max duration in seconds before clean exit (useful for benchmarks & recording)
+    /// Optional max duration in seconds before clean exit
     #[arg(long)]
     duration_sec: Option<u64>,
 
@@ -103,13 +112,21 @@ async fn main() -> anyhow::Result<()> {
     raise_nofile_limit(65536);
     tracing::info!(
         worker = %args.worker_name,
-        ebpf_obj = %args.ebpf_obj.display(),
+        ebpf_obj = ?args.ebpf_obj,
+        sinkhole_ip = ?args.sinkhole_ip,
         controller = %args.controller_url,
         "starting shade-agent (zero-inspection: 0B guest RAM, 0B guest disk, 0B L7 payload)"
     );
 
     let mapper = HostMapper::from_env(args.filter_worker.clone()).await?;
-    let mut ebpf = EbpfCollector::load(&args.ebpf_obj)?;
+    let sinkhole_cfg = args.sinkhole_ip.map(|ip| TransparentSinkholeConfig {
+        sinkhole_ipv4: ip,
+        sinkhole_dns_port: args.sinkhole_dns_port,
+        sinkhole_tcp_port: args.sinkhole_tcp_port,
+        veth_host_name: "shade-sk0".into(),
+        veth_peer_name: "shade-sk1".into(),
+    });
+    let mut ebpf = EbpfCollector::load(args.ebpf_obj.as_deref(), sinkhole_cfg.as_ref())?;
     let mut compute = ComputeCollector::new();
     let mut pmu = PmuCollector::probe_and_new();
     let pmu_available = pmu.is_available();
@@ -124,7 +141,6 @@ async fn main() -> anyhow::Result<()> {
     let mut last_emit = Instant::now();
     let start_time = Instant::now();
 
-    // Ensure CSV header exists if recording
     if let Some(ref csv_path) = args.record_csv {
         ensure_csv_header(csv_path)?;
     }
@@ -150,21 +166,29 @@ async fn main() -> anyhow::Result<()> {
             break;
         }
 
-        // 1. Reconcile tracked Virtax VMs every 2 seconds
+        // 1. Reconcile tracked Virtax VMs every 2 seconds (multi-NIC safe!)
         if last_reconcile.elapsed() >= Duration::from_secs(2) {
             match mapper.reconcile().await {
                 Ok(vms) => {
-                    // Guard against transient 1-tick empty BPF map reads while VMs are active
                     if vms.is_empty() && !tracked_vms.is_empty() {
                         tracing::debug!(
                             "transient empty reconcile skipped; retaining active tracking"
                         );
                     } else {
-                        let active_ifaces: Vec<(u32, bool)> = vms
-                            .values()
-                            .filter(|v| v.tap_ifindex != 0)
-                            .map(|v| (v.tap_ifindex, v.is_shadow_clone))
-                            .collect();
+                        let mut active_ifaces: Vec<(u32, bool)> = Vec::new();
+                        for v in vms.values() {
+                            if v.nics.is_empty() {
+                                if v.tap_ifindex != 0 {
+                                    active_ifaces.push((v.tap_ifindex, v.is_shadow_clone));
+                                }
+                            } else {
+                                for nic in &v.nics {
+                                    if nic.tap_ifindex != 0 {
+                                        active_ifaces.push((nic.tap_ifindex, v.is_shadow_clone));
+                                    }
+                                }
+                            }
+                        }
                         let active_pids: Vec<u32> = vms
                             .values()
                             .filter(|v| v.vmm_pid != 0)
@@ -179,6 +203,7 @@ async fn main() -> anyhow::Result<()> {
                         if vms.len() != tracked_vms.len() {
                             tracing::info!(
                                 tracked_count = vms.len(),
+                                attached_nics = active_ifaces.len(),
                                 shadow_count = vms.values().filter(|v| v.is_shadow_clone).count(),
                                 "reconciled tracked Virtax VMs"
                             );
@@ -193,18 +218,40 @@ async fn main() -> anyhow::Result<()> {
             last_reconcile = Instant::now();
         }
 
-        // 2. Drain eBPF counters, SYN pulses, and shadow attempt events
+        // 2. Drain PERCPU eBPF counters, per-VM flow samples, SYN pulses, and shadow attempts
         let drain = ebpf.drain_1s();
         headers_delta_acc = headers_delta_acc.saturating_add(drain.total_headers_delta);
         kvm_exits_delta_acc = kvm_exits_delta_acc.saturating_add(drain.total_kvm_exits_delta);
 
-        let ifindex_to_vm: HashMap<u32, &TrackedVm> = tracked_vms
-            .values()
-            .filter(|v| v.tap_ifindex != 0)
-            .map(|v| (v.tap_ifindex, v))
-            .collect();
+        // Map EVERY attached NIC ifindex -> its owning TrackedVm
+        let mut ifindex_to_vm: HashMap<u32, &TrackedVm> = HashMap::new();
+        for v in tracked_vms.values() {
+            if v.tap_ifindex != 0 {
+                ifindex_to_vm.insert(v.tap_ifindex, v);
+            }
+            for nic in &v.nics {
+                if nic.tap_ifindex != 0 {
+                    ifindex_to_vm.insert(nic.tap_ifindex, v);
+                }
+            }
+        }
 
         let now_mono_ns = monotonic_ns();
+        for fs in drain.flow_samples {
+            if let Some(vm) = ifindex_to_vm.get(&fs.ifindex) {
+                windows
+                    .entry(vm.machine_id.clone())
+                    .or_default()
+                    .push_flow_sample(
+                        fs.ts_ns,
+                        fs.dst_ip_hash,
+                        fs.dst_port,
+                        fs.proto,
+                        fs.pkt_len as u64,
+                    );
+            }
+        }
+
         for (ifindex, ts_ns, dst_ip_hash) in drain.syn_pulses {
             if let Some(vm) = ifindex_to_vm.get(&ifindex) {
                 windows
@@ -240,13 +287,21 @@ async fn main() -> anyhow::Result<()> {
             }
         }
 
-        // 3. Sample per-VM compute + PMU + merge eBPF 1s delta into rolling window
+        // 3. Aggregate across ALL NICs of each VM + sample per-VM compute & PMU
         for vm in tracked_vms.values() {
-            let mut tick_ebpf = drain
-                .per_iface
-                .get(&vm.tap_ifindex)
-                .cloned()
-                .unwrap_or_default();
+            let mut tick_ebpf = EbpfTickSample::default();
+            if vm.nics.is_empty() {
+                if let Some(sample) = drain.per_iface.get(&vm.tap_ifindex) {
+                    tick_ebpf.add_iface_net(sample);
+                }
+            } else {
+                for nic in &vm.nics {
+                    if let Some(sample) = drain.per_iface.get(&nic.tap_ifindex) {
+                        tick_ebpf.add_iface_net(sample);
+                    }
+                }
+            }
+
             if let Some(kvm) = drain.per_pid_kvm.get(&vm.vmm_pid) {
                 tick_ebpf.kvm_total_exits = kvm.total_exits;
                 tick_ebpf.kvm_hlt_exits = kvm.hlt_exits;
@@ -255,14 +310,7 @@ async fn main() -> anyhow::Result<()> {
             }
 
             let compute_sample = if vm.vmm_pid != 0 {
-                compute
-                    .sample(
-                        vm.vmm_pid,
-                        vm.vcpu_count,
-                        tick_ebpf.egress_bytes as f64,
-                        tick_ebpf.ingress_bytes as f64,
-                    )
-                    .unwrap_or_default()
+                compute.sample(vm.vmm_pid, vm.vcpu_count).unwrap_or_default()
             } else {
                 Default::default()
             };
@@ -273,31 +321,25 @@ async fn main() -> anyhow::Result<()> {
                 Default::default()
             };
 
-            let (ips_1s, ports_1s) = drain
-                .per_iface_peers
-                .get(&vm.tap_ifindex)
-                .cloned()
-                .unwrap_or_else(|| (HashSet::new(), HashSet::new()));
-
             let state = windows.entry(vm.machine_id.clone()).or_default();
-            state.prune_old_pulses(now_mono_ns);
-            state.push_tick(compute_sample, pmu_sample, tick_ebpf, ips_1s, ports_1s);
+            state.prune_old(now_mono_ns);
+            state.push_tick(compute_sample, pmu_sample, tick_ebpf);
         }
 
         // 4. Every emit_interval_sec (5s), emit 28-feature vectors
         if last_emit.elapsed() >= Duration::from_secs(args.emit_interval_sec) {
             let now = Utc::now();
+            let now_mono_emit = monotonic_ns();
             let mut batch_windows = Vec::with_capacity(tracked_vms.len());
 
             for vm in tracked_vms.values() {
                 let Some(state) = windows.get(&vm.machine_id) else {
                     continue;
                 };
-                // Need at least 3 ticks before emitting so CPU/KVM rates are meaningful
                 if state.tick_count() < 3 {
                     continue;
                 }
-                let features = state.build_feature_vector(pmu_available);
+                let features = state.build_feature_vector(pmu_available, now_mono_emit);
 
                 if let Some(ref csv_path) = args.record_csv {
                     let matches_target = args

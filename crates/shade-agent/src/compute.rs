@@ -3,17 +3,19 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-/// Per-VM compute, disk/storage I/O, and RSS sample read strictly from non-memory /proc files:
-///   - /proc/<pid>/stat          (CPU ticks only)
-///   - /proc/<pid>/io            (rchar/wchar/read_bytes/write_bytes counters only)
-///   - /proc/<pid>/smaps_rollup  (Rss: summary line only)
+/// Per-VM compute, direct block I/O, and RSS sample read strictly from non-memory `/proc` files:
+/// - `/proc/<pid>/stat` (CPU ticks only)
+/// - `/proc/<pid>/io` (direct kernel `read_bytes`/`write_bytes` only; Virtax routes guest block I/O
+///   over `blocks.sock` to `virtax-storage`, so standalone mode avoids noisy `rchar - tap_net`
+///   heuristics — see `docs/UPSTREAM_INTEGRATION.md` for native `virtax-storage` hooks)
+/// - `/proc/<pid>/smaps_rollup` (`Rss:` summary line only)
 ///
 /// HARD PRIVACY INVARIANT: Never reads guest RAM, block devices, or filesystems.
 #[derive(Debug, Clone, Default)]
 pub struct ComputeSample {
-    pub cpu_util: f64,       // 0.0 ..= 1.0+ normalized by vcpu_count
-    pub disk_read_bps: f64,  // bytes/sec
-    pub disk_write_bps: f64, // bytes/sec
+    pub cpu_util: f64,       // 0.0 ..= 2.0 normalized by vcpu_count
+    pub disk_read_bps: f64,  // bytes/sec (direct kernel block read_bytes)
+    pub disk_write_bps: f64, // bytes/sec (direct kernel block write_bytes)
     pub rss_growth_bps: f64, // bytes/sec
 }
 
@@ -41,26 +43,11 @@ impl ComputeCollector {
         }
     }
 
-    /// Sample one VMM process. `tap_net_rx_bps` and `tap_net_tx_bps` are subtracted from
-    /// `/proc/<pid>/io` `rchar`/`wchar` when Virtax routes block I/O over `blocks.sock` so
-    /// network TAP socket traffic isn't miscounted as disk I/O.
-    pub fn sample(
-        &mut self,
-        vmm_pid: u32,
-        vcpu_count: u32,
-        tap_net_tx_bps: f64,
-        tap_net_rx_bps: f64,
-    ) -> Option<ComputeSample> {
+    pub fn sample(&mut self, vmm_pid: u32, vcpu_count: u32) -> Option<ComputeSample> {
         let now = Instant::now();
         let cpu_ticks = read_proc_cpu_ticks(vmm_pid)?;
-        let (rchar, wchar, read_blk, write_blk) = read_proc_io(vmm_pid).unwrap_or((0, 0, 0, 0));
+        let (read_blk, write_blk) = read_proc_block_io(vmm_pid).unwrap_or((0, 0));
         let rss_bytes = read_proc_rss_bytes(vmm_pid).unwrap_or(0);
-
-        // Virtax VMM performs disk I/O via Unix socket `blocks.sock`, which increments rchar/wchar
-        // rather than direct page-cache read_bytes/write_bytes. Combine max(direct, char_io) and
-        // subtract TAP network byte rates after computing deltas.
-        let eff_read = read_blk.max(rchar);
-        let eff_write = write_blk.max(wchar);
 
         let sample = if let Some(prev) = self.prev.get(&vmm_pid) {
             let dt = now.duration_since(prev.ts).as_secs_f64().max(0.05);
@@ -68,12 +55,8 @@ impl ComputeCollector {
             let vcpus = vcpu_count.max(1) as f64;
             let cpu_util = (d_ticks / self.ticks_per_sec) / (dt * vcpus);
 
-            let raw_read_bps = eff_read.saturating_sub(prev.read_bytes) as f64 / dt;
-            let raw_write_bps = eff_write.saturating_sub(prev.write_bytes) as f64 / dt;
-
-            // Subtract TAP network read/write rates (VMM reads from TAP = VM egress; writes to TAP = VM ingress)
-            let disk_read_bps = (raw_read_bps - tap_net_tx_bps).max(0.0);
-            let disk_write_bps = (raw_write_bps - tap_net_rx_bps).max(0.0);
+            let disk_read_bps = read_blk.saturating_sub(prev.read_bytes) as f64 / dt;
+            let disk_write_bps = write_blk.saturating_sub(prev.write_bytes) as f64 / dt;
             let rss_growth_bps = (rss_bytes as f64 - prev.rss_bytes as f64) / dt;
 
             ComputeSample {
@@ -90,8 +73,8 @@ impl ComputeCollector {
             vmm_pid,
             PrevProcState {
                 cpu_ticks,
-                read_bytes: eff_read,
-                write_bytes: eff_write,
+                read_bytes: read_blk,
+                write_bytes: write_blk,
                 rss_bytes,
                 ts: now,
             },
@@ -141,7 +124,6 @@ fn parse_meminfo_kb(rest: &str) -> u64 {
 fn read_proc_cpu_ticks(pid: u32) -> Option<u64> {
     let path = format!("/proc/{pid}/stat");
     let content = fs::read_to_string(path).ok()?;
-    // Fields after the closing ')' of comm: state is index 0, utime is 11, stime is 12.
     let close_paren = content.rfind(')')?;
     let rest = content.get(close_paren + 2..)?;
     let fields: Vec<&str> = rest.split_whitespace().collect();
@@ -150,26 +132,22 @@ fn read_proc_cpu_ticks(pid: u32) -> Option<u64> {
     Some(utime.saturating_add(stime))
 }
 
-fn read_proc_io(pid: u32) -> Option<(u64, u64, u64, u64)> {
+fn read_proc_block_io(pid: u32) -> Option<(u64, u64)> {
     let path = format!("/proc/{pid}/io");
     let content = fs::read_to_string(path).ok()?;
-    let mut rchar = 0;
-    let mut wchar = 0;
     let mut read_bytes = 0;
     let mut write_bytes = 0;
     for line in content.lines() {
         if let Some((k, v)) = line.split_once(':') {
             let val = v.trim().parse::<u64>().unwrap_or(0);
             match k {
-                "rchar" => rchar = val,
-                "wchar" => wchar = val,
                 "read_bytes" => read_bytes = val,
                 "write_bytes" => write_bytes = val,
                 _ => {}
             }
         }
     }
-    Some((rchar, wchar, read_bytes, write_bytes))
+    Some((read_bytes, write_bytes))
 }
 
 fn read_proc_rss_bytes(pid: u32) -> Option<u64> {
