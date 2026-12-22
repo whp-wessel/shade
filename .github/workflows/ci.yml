@@ -17,7 +17,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -35,8 +35,8 @@ jobs:
     name: Operator UI
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -49,7 +49,7 @@ jobs:
     name: Privacy, Secret & Script Audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Zero-inspection static privacy audit
         run: |
           ! grep -rnE "MachineHandle::exec|MachineHandle::fs|/proc/.*/mem|process_vm_readv" \
@@ -57,7 +57,7 @@ jobs:
       - name: Zero-secret & repo hygiene audit
         run: |
           ! git grep -nE "VIRTAX_API_KEY=[\"']?[A-Za-z0-9_-]{8,}|vx_(live|secret)_[A-Za-z0-9]{8,}|BEGIN [A-Z ]*PRIVATE KEY"
-          ! git grep -nE "file:///Users/|/root/\.config/shade" -- ':!models/parity_vectors.json'
+          ! git grep -nE "file:///Users/|/root/\.config/shade" -- ':!models/parity_vectors.json' ':!.github/workflows/ci.yml'
       - name: Python syntax & ML PCAP replay self-test
         run: |
           python3 -m py_compile ml/*.py demo/mock-endpoints/mock_endpoints.py
