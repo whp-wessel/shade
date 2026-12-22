@@ -533,6 +533,8 @@ fn mime_for_path(path: &str) -> &'static str {
         "image/png"
     } else if path.ends_with(".json") {
         "application/json"
+    } else if path.ends_with(".woff2") {
+        "font/woff2"
     } else {
         "application/octet-stream"
     }
