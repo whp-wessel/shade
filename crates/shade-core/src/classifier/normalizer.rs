@@ -42,7 +42,7 @@ impl WelfordStats {
     }
 }
 
-/// Template-aware per-`Point` sibling baseline normalizer (spec.md Section 5.2).
+/// Template-aware per-`Point` sibling baseline normalizer.
 pub struct SiblingNormalizer {
     per_point: HashMap<String, WelfordStats>,
     global_green: WelfordStats,

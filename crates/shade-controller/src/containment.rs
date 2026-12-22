@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::db::ShadeDb;
 use crate::virtax::VirtaxClient;
 
-/// Graduated, reversible, multi-NIC Virtax egress containment engine (spec.md Section 5.5).
+/// Graduated, reversible, multi-NIC Virtax egress containment engine.
 ///
 /// HARD SAFETY INVARIANTS:
 ///   - NEVER auto-destroys production tenant VMs.

@@ -25,7 +25,7 @@ const MAX_PERSISTED_EVENTS_PER_SHADOW: usize = 100;
 /// Callback invoked when a case transitions state or reaches a confirmed verdict.
 pub type CaseEventHook = Arc<dyn Fn(ShadowCase) + Send + Sync>;
 
-/// Embeddable Shadow-Fork Verification Orchestrator (spec.md Section 5.4).
+/// Embeddable Shadow-Fork Verification Orchestrator.
 ///
 /// Parameterized strictly over `Arc<dyn VirtaxControlPlane>` and `Arc<dyn CaseStore>`,
 /// with zero HTTP or SQLite dependencies so `virtax-ctl` can embed it directly.

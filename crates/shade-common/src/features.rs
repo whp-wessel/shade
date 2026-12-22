@@ -57,7 +57,7 @@ pub const V4_ISO_NOPMU_INDICES: [usize; 27] = [
     30,
 ];
 
-/// Ordered feature names matching spec.md Section 5.2.
+/// Ordered feature names.
 pub const FEATURE_NAMES: [&str; FEATURE_COUNT] = [
     // Host-Physics features (indices 0..15)
     "cpu_util_mean_10s",      // 0

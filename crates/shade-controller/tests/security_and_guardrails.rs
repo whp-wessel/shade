@@ -12,7 +12,7 @@ use tokio::time::timeout;
 use tokio_stream::StreamExt;
 use virtax::{Arrival, Bytes, Exec, Net, Size, Written};
 
-/// Automated Resource Guardrail & SIGKILL Crash-Recovery Orphan Sweeper Test (spec.md §9.2).
+/// Automated Resource Guardrail & SIGKILL Crash-Recovery Orphan Sweeper Test.
 /// Verifies:
 ///   1. Triggering 5 simultaneous alerts respects `max_concurrent_shadows_per_worker = 2`.
 ///   2. Excess alerts are rejected cleanly with `Guardrail` error (no panics, no bombs).
@@ -210,7 +210,7 @@ async fn full_shadow_fork_lifecycle_confirms_scanner_early_and_destroys_clone() 
     );
 }
 
-/// Live Virtax Quarantine Escape Test (spec.md §9.2):
+/// Live Virtax Quarantine Escape Test:
 /// Boots a production tenant VM AND a quarantined shadow clone on `shade-quarantine` (`Egress::Nothing`).
 /// Proves from inside the test harness that the shadow clone CANNOT reach:
 ///   - `1.1.1.1:53` (public DNS)

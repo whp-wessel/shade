@@ -49,7 +49,7 @@ impl WorkerGuardState {
     }
 }
 
-/// Anti-DoS & Resource Guardrails for Shadow-Forking (spec.md Section 5.4),
+/// Anti-DoS & Resource Guardrails for Shadow-Forking,
 /// strictly scoped **per worker** so multi-worker clusters scale horizontally:
 ///   - Per-worker concurrency semaphore (`max_concurrent_shadows_per_worker = 2`)
 ///   - Per-worker host free RAM ratio guard (`>= 15%`)
