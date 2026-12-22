@@ -144,6 +144,15 @@ impl std::str::FromStr for PolicyMode {
     }
 }
 
+/// Single network interface attached to a tracked Virtax VM (supports multi-NIC VMs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrackedNic {
+    pub net_name: String,
+    pub tap_ifname: String,
+    pub tap_ifindex: u32,
+    pub guest_ip: Option<IpAddr>,
+}
+
 /// Authoritative host-to-Virtax VM tracking entry (spec.md Section 5.1A).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrackedVm {
@@ -161,6 +170,9 @@ pub struct TrackedVm {
     pub tap_ifname: String,
     pub tap_ifindex: u32,
     pub guest_ip: Option<IpAddr>,
+    /// All attached NICs on this VM (eth0, eth1, ...). Always includes primary NIC when present.
+    #[serde(default)]
+    pub nics: Vec<TrackedNic>,
 }
 
 /// Per-head and fused probability scores from the Two-Head Fusion classifier.
@@ -252,10 +264,16 @@ pub struct ShadowCase {
     pub observe_duration_sec: u64,
     pub sinkhole_dns_queries: u64,
     pub sinkhole_tcp_syns: u64,
+    #[serde(default)]
+    pub sinkhole_tcp_handshakes: u64,
     pub sinkhole_unique_ports: u64,
     pub sinkhole_bytes_attempted: u64,
     pub shadow_cpu_mean: Option<f64>,
     pub shadow_hlt_ratio: Option<f64>,
+    #[serde(default)]
+    pub shadow_host_miner_prob: Option<f64>,
+    #[serde(default)]
+    pub early_exit_sec: Option<u64>,
     pub containment_applied: bool,
     pub verdict_details: Option<String>,
     pub trigger_attributions: Vec<FeatureAttribution>,
@@ -323,6 +341,10 @@ pub struct EgressSnapshot {
     pub net_name: String,
     pub prior_policy: EgressPolicy,
     pub contained_policy: EgressPolicy,
+    #[serde(default)]
+    pub profile_name: Option<String>,
+    #[serde(default)]
+    pub egress_diff: Option<String>,
     pub forensic_point_id: Option<String>,
     pub case_id: Option<String>,
     pub contained_at: DateTime<Utc>,

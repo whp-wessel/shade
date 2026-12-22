@@ -63,6 +63,13 @@ impl MockVirtaxClient {
         });
     }
 
+    pub fn add_nic_to_vm(&self, id: &str, nic: NetAttachment) {
+        let mut s = self.state.lock().expect("mock lock poisoned");
+        if let Some(m) = s.machines.get_mut(id) {
+            m.nets.push(nic);
+        }
+    }
+
     pub fn active_shadow_count(&self) -> usize {
         let s = self.state.lock().expect("mock lock poisoned");
         s.machines.values().filter(|m| m.is_shadow_clone()).count()

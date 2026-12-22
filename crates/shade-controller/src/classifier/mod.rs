@@ -1,7 +1,2 @@
-pub mod anomaly;
-pub mod engine;
-pub mod meta;
-pub mod normalizer;
-pub mod tree;
-
-pub use engine::{ClassificationOutput, TwoHeadClassifier};
+//! Re-export the embeddable `shade_core::classifier` engine.
+pub use shade_core::classifier::*;

@@ -312,6 +312,23 @@ impl FeatureVector {
             (1.0 - iat_cv.min(1.0)).max(0.0) * log_eg_in.min(2.0),
         ]
     }
+
+    /// Clean `v4c` 31-feature vector: identical to `v4b` except feature 30 (`beacon_active_score`)
+    /// is gated strictly on active outbound traffic (`eg_bps >= 15.0 && pps >= 0.15`), and
+    /// `net_iat_cv_60s` defaults to `1.0` during completely silent 10s windows (`eg_bps < 10.0 && syn_ack == 0.0`)
+    /// so retained 90s IAT history never triggers false positives on quiet `benign-idle` gaps.
+    pub fn to_v4c_array(&self, pmu_available: bool) -> [f64; V4_FEATURE_COUNT] {
+        let mut out = self.to_v4_array(pmu_available);
+        let eg_bps = sanitize(self.net_egress_bps).max(0.0);
+        let pps = sanitize(self.net_pps_egress).max(0.0);
+        let syn_ack = sanitize(self.net_syn_ack_ratio).max(0.0);
+        let active_outbound = (eg_bps >= 15.0 && pps >= 0.15) || syn_ack > 0.0;
+        if !active_outbound {
+            out[24] = 1.0; // net_iat_cv_60s: silent window has no active beacon pulse
+            out[30] = 0.0; // beacon_active_score
+        }
+        out
+    }
 }
 
 #[inline]

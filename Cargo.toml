@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/shade-common",
+    "crates/shade-core",
     "crates/shade-agent",
     "crates/shade-sinkhole",
     "crates/shade-controller",
@@ -19,7 +20,9 @@ async-trait = "0.1"
 axum = { version = "0.8", features = ["macros"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive", "env"] }
+flate2 = "1.1"
 futures = "0.3"
+parking_lot = "0.12"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.34", features = ["bundled"] }
 rust-embed = "8.5"
@@ -34,3 +37,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1.16", features = ["v4", "serde"] }
 virtax = "0.1.16"
 shade-common = { path = "crates/shade-common" }
+shade-core = { path = "crates/shade-core" }

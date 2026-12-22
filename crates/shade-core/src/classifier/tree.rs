@@ -3,6 +3,8 @@ use std::path::Path;
 use serde::Deserialize;
 use shade_common::{Result, ShadeError};
 
+use crate::io::read_json_or_gz;
+
 /// Legacy Random Forest node (leaf stores full 5-class probability vector).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
@@ -53,10 +55,10 @@ struct GbdtTree {
 
 /// Pure-Rust decision-tree ensemble supporting BOTH:
 ///   - `"model_type": "gbdt"` (LightGBM multi-class additive log-odds + temperature softmax)
-///   - `"model_type": "rf"`   (legacy Random Forest leaf-averaged probabilities)
+///   - `"model_type": "rf"`   (Random Forest / ExtraTrees leaf-averaged probabilities)
 ///
-/// Supports arbitrary feature vector lengths (e.g., 28 raw + derived physics/log features),
-/// executes in < 50 µs with zero native dependencies, and computes per-feature attributions.
+/// Supports plain `.json` and gzip-compressed `.json.gz`, executes in < 50 µs with zero
+/// native dependencies, and computes per-feature attributions.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TreeEnsemble {
     pub head: String,
@@ -64,16 +66,12 @@ pub struct TreeEnsemble {
     pub model_type: String,
     #[serde(default)]
     pub feature_indices: Vec<usize>,
-    /// Optional class-wise initial log-odds bias for GBDT models.
     #[serde(default)]
     pub init_scores: [f64; 5],
-    /// Optional temperature scaling applied to GBDT logits (`probs = softmax(logits / temperature)`).
     #[serde(default = "default_one")]
     pub temperature: f64,
-    /// Legacy RF trees (populated when `model_type == "rf"`).
     #[serde(default)]
     trees: Vec<RfTree>,
-    /// LightGBM GBDT trees (populated when `model_type == "gbdt"`).
     #[serde(default)]
     gbdt_trees: Vec<GbdtTree>,
 }
@@ -89,17 +87,13 @@ fn default_one() -> f64 {
 #[derive(Debug, Clone)]
 pub struct EnsemblePrediction {
     pub probs: [f64; 5],
-    /// Raw GBDT logits (or log-probabilities for RF) for downstream stacking/calibration.
     pub raw_logits: [f64; 5],
-    /// Relative split contribution weight per feature index (sized to input feature vector).
     pub feature_weights: Vec<f64>,
 }
 
 impl TreeEnsemble {
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let raw = std::fs::read_to_string(path.as_ref()).map_err(|e| {
-            ShadeError::Classifier(format!("read model {}: {e}", path.as_ref().display()))
-        })?;
+        let raw = read_json_or_gz(path.as_ref(), "model")?;
         serde_json::from_str(&raw).map_err(|e| {
             ShadeError::Classifier(format!("parse model {}: {e}", path.as_ref().display()))
         })
@@ -113,7 +107,6 @@ impl TreeEnsemble {
         }
     }
 
-    /// Convenience wrapper for legacy fixed-size arrays.
     pub fn predict(&self, features: &[f64]) -> EnsemblePrediction {
         self.predict_slice(features)
     }
@@ -144,10 +137,8 @@ impl TreeEnsemble {
                 match node {
                     GbdtNode::Leaf { v } => {
                         logits[tree.cls] += *v;
-                        // Attribute magnitude of log-odds contribution evenly across path splits
                         let mag = v.abs();
                         if mag > 1e-9 && !visited.is_empty() {
-                            // Weight non-benign class contributions more strongly for explainability
                             let cls_w = if tree.cls == 0 { 0.5 } else { 1.0 };
                             let step = (mag * cls_w) / (visited.len() as f64);
                             for &f_idx in &visited {

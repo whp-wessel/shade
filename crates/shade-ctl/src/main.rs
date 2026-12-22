@@ -3,7 +3,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use shade_common::{
     ClusterStatusResponse, ContainRequest, EgressSnapshot, ForkTriggerResponse, MachineView,
-    PolicyMode, ShadowCase, UpdatePolicyRequest,
+    PolicyMode, ShadowCase, UpdatePolicyRequest, VerifyReport,
 };
 
 #[derive(Parser, Debug)]
@@ -21,6 +21,10 @@ struct Cli {
     )]
     url: String,
 
+    /// Optional Bearer token for authenticated controller APIs
+    #[arg(long, env = "SHADE_API_KEY", global = true)]
+    api_key: Option<String>,
+
     /// Emit raw JSON output
     #[arg(long, global = true)]
     json: bool,
@@ -33,19 +37,21 @@ struct Cli {
 enum Command {
     /// Cluster health, policy mode, and live Zero-Inspection Privacy Counters
     Status,
+    /// Built-in self-audit & latency check (BTF, privacy proof, auth, quarantine guardrails, µs inference)
+    Verify,
     /// List tracked Virtax VMs and live Two-Head Fusion risk scores
     Machines,
     /// List recent Shadow-Fork verification cases
     Cases,
     /// Manually trigger a Shadow-Fork verification for a Virtax VM
     Fork { machine_id: String },
-    /// Apply reversible Virtax egress quarantine to a VM
+    /// Apply reversible surgical Virtax egress quarantine to a VM (all NICs)
     Contain {
         machine_id: String,
         #[arg(long)]
         reason: Option<String>,
     },
-    /// Restore the exact original Virtax egress rules of a contained VM
+    /// Restore the exact original Virtax egress rules of a contained VM (all NICs)
     Restore { machine_id: String },
     /// Manage enforcement policy modes (observe | shadow_verify | auto_contain)
     Policy {
@@ -66,18 +72,25 @@ enum PolicyCmd {
     },
 }
 
+fn authed(req: reqwest::RequestBuilder, key: Option<&str>) -> reqwest::RequestBuilder {
+    match key {
+        Some(k) if !k.trim().is_empty() => req.bearer_auth(k),
+        _ => req,
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let base = cli.url.trim_end_matches('/');
+    let key = cli.api_key.as_deref();
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()?;
 
     match cli.cmd {
         Command::Status => {
-            let st: ClusterStatusResponse = http
-                .get(format!("{base}/api/v1/status"))
+            let st: ClusterStatusResponse = authed(http.get(format!("{base}/api/v1/status")), key)
                 .send()
                 .await?
                 .error_for_status()?
@@ -88,9 +101,19 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 println!("SHADE CLUSTER STATUS: {}", st.status.to_uppercase());
                 println!("  Policy Mode     : {}", st.policy_mode.as_str());
+                println!(
+                    "  API Auth        : {}",
+                    if st.auth_enabled { "ENABLED (Bearer)" } else { "disabled (dev)" }
+                );
+                println!(
+                    "  Sinkhole Mode   : {}",
+                    st.transparent_sinkhole_cidr
+                        .as_deref()
+                        .unwrap_or("Egress::Nothing (passive pre-egress)")
+                );
                 println!("  Tracked VMs     : {}", st.tracked_machines);
                 println!(
-                    "  Active Shadows  : {} / {}",
+                    "  Active Shadows  : {} / {} (per worker)",
                     st.active_shadow_forks, st.max_concurrent_shadows
                 );
                 println!("  Contained VMs   : {}", st.contained_machines);
@@ -111,9 +134,30 @@ async fn main() -> anyhow::Result<()> {
                 );
             }
         }
+        Command::Verify => {
+            let rep: VerifyReport = authed(http.get(format!("{base}/api/v1/verify")), key)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                println!(
+                    "SHADE SELF-AUDIT: {} (schema={}, inference={:.1} µs/window)",
+                    if rep.ok { "PASS" } else { "ATTENTION" },
+                    rep.feature_schema,
+                    rep.inference_latency_us
+                );
+                for c in &rep.checks {
+                    let badge = if c.passed { "[PASS]" } else { "[WARN]" };
+                    println!("  {badge} {:<40} {}", c.name, c.detail);
+                }
+            }
+        }
         Command::Machines => {
-            let list: Vec<MachineView> = http
-                .get(format!("{base}/api/v1/machines"))
+            let list: Vec<MachineView> = authed(http.get(format!("{base}/api/v1/machines")), key)
                 .send()
                 .await?
                 .error_for_status()?
@@ -141,8 +185,7 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Command::Cases => {
-            let list: Vec<ShadowCase> = http
-                .get(format!("{base}/api/v1/cases"))
+            let list: Vec<ShadowCase> = authed(http.get(format!("{base}/api/v1/cases")), key)
                 .send()
                 .await?
                 .error_for_status()?
@@ -152,12 +195,12 @@ async fn main() -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&list)?);
             } else {
                 println!(
-                    "{:<18} {:<18} {:<12} {:<20} {:<8} {:<8} {:<6}",
-                    "CASE ID", "MACHINE", "PHASE", "VERDICT", "PT(ms)", "BOOT(ms)", "SYNs"
+                    "{:<18} {:<18} {:<11} {:<20} {:<7} {:<7} {:<6} {:<6} {:<8}",
+                    "CASE ID", "MACHINE", "PHASE", "VERDICT", "PT(ms)", "BT(ms)", "SYNs", "HSHK", "BYTES"
                 );
                 for c in list {
                     println!(
-                        "{:<18} {:<18} {:<12} {:<20} {:<8} {:<8} {:<6}",
+                        "{:<18} {:<18} {:<11} {:<20} {:<7} {:<7} {:<6} {:<6} {:<8}",
                         c.case_id,
                         truncate(&c.machine_name, 18),
                         format!("{:?}", c.phase),
@@ -168,19 +211,21 @@ async fn main() -> anyhow::Result<()> {
                         c.boot_latency_ms
                             .map(|v| v.to_string())
                             .unwrap_or_else(|| "-".into()),
-                        c.sinkhole_tcp_syns
+                        c.sinkhole_tcp_syns,
+                        c.sinkhole_tcp_handshakes,
+                        c.sinkhole_bytes_attempted,
                     );
                 }
             }
         }
         Command::Fork { machine_id } => {
-            let resp: ForkTriggerResponse = http
-                .post(format!("{base}/api/v1/machines/{machine_id}/fork"))
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+            let resp: ForkTriggerResponse =
+                authed(http.post(format!("{base}/api/v1/machines/{machine_id}/fork")), key)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else {
@@ -191,34 +236,42 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Command::Contain { machine_id, reason } => {
-            let snap: EgressSnapshot = http
-                .post(format!("{base}/api/v1/machines/{machine_id}/contain"))
-                .json(&ContainRequest {
-                    reason,
-                    ..Default::default()
-                })
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+            let snap: EgressSnapshot = authed(
+                http.post(format!("{base}/api/v1/machines/{machine_id}/contain"))
+                    .json(&ContainRequest {
+                        reason,
+                        ..Default::default()
+                    }),
+                key,
+            )
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&snap)?);
             } else {
                 println!(
-                    "Contained machine {} (net {}): prior={:?} -> now={:?}",
-                    snap.machine_id, snap.net_name, snap.prior_policy, snap.contained_policy
+                    "Contained machine {} [profile={}]: {}",
+                    snap.machine_id,
+                    snap.profile_name.as_deref().unwrap_or("default"),
+                    snap.egress_diff
+                        .as_deref()
+                        .unwrap_or("(egress snapshot saved)")
                 );
             }
         }
         Command::Restore { machine_id } => {
-            let snap: EgressSnapshot = http
-                .post(format!("{base}/api/v1/machines/{machine_id}/restore"))
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+            let snap: EgressSnapshot = authed(
+                http.post(format!("{base}/api/v1/machines/{machine_id}/restore")),
+                key,
+            )
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&snap)?);
             } else {
@@ -231,17 +284,19 @@ async fn main() -> anyhow::Result<()> {
         Command::Policy {
             action: PolicyCmd::Set { mode, label },
         } => {
-            let st: ClusterStatusResponse = http
-                .put(format!("{base}/api/v1/policy"))
-                .json(&UpdatePolicyRequest {
-                    mode,
-                    label_selector: label.clone(),
-                })
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+            let st: ClusterStatusResponse = authed(
+                http.put(format!("{base}/api/v1/policy"))
+                    .json(&UpdatePolicyRequest {
+                        mode,
+                        label_selector: label.clone(),
+                    }),
+                key,
+            )
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&st)?);
             } else {
@@ -253,13 +308,13 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Command::Export => {
-            let val: serde_json::Value = http
-                .get(format!("{base}/api/v1/audit/export"))
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+            let val: serde_json::Value =
+                authed(http.get(format!("{base}/api/v1/audit/export")), key)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
             println!("{}", serde_json::to_string_pretty(&val)?);
         }
     }

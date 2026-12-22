@@ -128,6 +128,7 @@ impl HostMapper {
                     tap_ifname: resolved_ifname,
                     tap_ifindex: final_ifindex,
                     guest_ip,
+                    nics: vec![],
                 },
             );
         }

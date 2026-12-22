@@ -235,7 +235,7 @@ impl VirtaxClient for LiveVirtaxClient {
         let net = Net::new(&req.net_name, req.quarantine_network_id.as_str())
             .egress(egress_to_virtax(&req.quarantine_egress));
 
-        let arrival = timeout(
+        let arrival = match timeout(
             self.timeout_dur,
             self.client
                 .machines()
@@ -248,14 +248,37 @@ impl VirtaxClient for LiveVirtaxClient {
                 .wait(),
         )
         .await
-        .map_err(|_| ShadeError::Timeout("boot shadow clone".into()))?
-        .map_err(|e| ShadeError::Virtax(e.to_string()))?;
+        {
+            Ok(Ok(arr)) => arr,
+            Ok(Err(e)) => {
+                // Guaranteed cleanup of cloned CoW disk on Virtax API boot error
+                let _ = timeout(
+                    Duration::from_secs(10),
+                    self.client.disk(&copied_disk.id).remove(),
+                )
+                .await;
+                return Err(ShadeError::Virtax(e.to_string()));
+            }
+            Err(_) => {
+                // Guaranteed cleanup of cloned CoW disk on boot timeout
+                let _ = timeout(
+                    Duration::from_secs(10),
+                    self.client.disk(&copied_disk.id).remove(),
+                )
+                .await;
+                return Err(ShadeError::Timeout("boot shadow clone".into()));
+            }
+        };
 
         let boot_latency_ms = t0.elapsed().as_millis() as u64;
         let machine = match arrival {
             Arrival::Arrived(m) => m,
             other => {
-                let _ = self.client.disk(&copied_disk.id).remove().await;
+                let _ = timeout(
+                    Duration::from_secs(10),
+                    self.client.disk(&copied_disk.id).remove(),
+                )
+                .await;
                 return Err(ShadeError::Virtax(format!(
                     "shadow clone failed to arrive: {other:?}"
                 )));

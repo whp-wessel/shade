@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, HashMap};
 
 use shade_common::{FEATURE_COUNT, FEATURE_NAMES};
 
-/// Welford online mean & variance tracker per feature index.
 #[derive(Debug, Clone)]
 struct WelfordStats {
     count: u64,
@@ -44,8 +43,6 @@ impl WelfordStats {
 }
 
 /// Template-aware per-`Point` sibling baseline normalizer (spec.md Section 5.2).
-/// Maintains online Welford mean/variance across `GREEN` VMs sharing the same `source_point_id`,
-/// falling back to the global/trained benign baseline when `< 3` sibling observations exist.
 pub struct SiblingNormalizer {
     per_point: HashMap<String, WelfordStats>,
     global_green: WelfordStats,
@@ -63,7 +60,6 @@ impl SiblingNormalizer {
         }
     }
 
-    /// Record a confirmed `GREEN` window into its `source_point_id` sibling pool + global pool.
     pub fn observe_green(&mut self, source_point_id: Option<&str>, x: &[f64; FEATURE_COUNT]) {
         self.global_green.update(x);
         if let Some(pid) = source_point_id {
@@ -74,8 +70,6 @@ impl SiblingNormalizer {
         }
     }
 
-    /// Returns `(template_drift_score, z_scores, baseline_means)`.
-    /// `template_drift_score` is the capped mean absolute Z-score across the top-5 deviating features.
     pub fn score_drift(
         &self,
         source_point_id: Option<&str>,

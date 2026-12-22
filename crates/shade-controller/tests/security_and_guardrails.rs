@@ -36,10 +36,17 @@ async fn resource_guardrails_and_crash_orphan_sweeper() {
         shadow_hard_ttl_sec: 45,
         ..Default::default()
     });
+    let clf = Arc::new(parking_lot::Mutex::new(
+        shade_controller::classifier::TwoHeadClassifier::load_from_dir(std::path::Path::new(
+            "/nonexistent",
+        ))
+        .unwrap(),
+    ));
     let orch = ShadowOrchestrator::new(
         mock.clone(),
         db.clone(),
         guard.clone(),
+        clf,
         None,
         Arc::new(|_| {}),
     );

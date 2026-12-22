@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -12,6 +12,7 @@ use super::anomaly::{AnomalyScorer, IsolationForest};
 use super::meta::MetaFusionModel;
 use super::normalizer::SiblingNormalizer;
 use super::tree::TreeEnsemble;
+use crate::io::{read_json_or_gz, resolve_model_path};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct FusionConfig {
@@ -81,14 +82,7 @@ pub struct ClassificationOutput {
     pub baseline_means: BTreeMap<String, f64>,
 }
 
-/// World-Class Two-Head Fusion Classification Engine:
-///   - Clean `v4b` 31-feature zero-inspection pipeline (with legacy 28-feature backwards compatibility)
-///   - Heterogeneous Dual Network Head (`model_net_gbdt.json` OvR Physics-Monotonic LightGBM
-///     + `model_net_et.json` ExtraTrees; or legacy single `model_net.json`)
-///   - Binary Compute/Hypervisor Specialist Host Head (`model_host_pmu.json` / `model_host_nopmu.json`)
-///   - Dual 6-dim Strictly-Nested Calibrated Meta-Stackers (`meta_fusion.json`, separate `T_pmu` / `T_nopmu`)
-///   - Separate No-PMU-Safe Pure-Rust Isolation Forest (`isoforest.json`) + Sibling Per-`Point` Drift
-///   - True Miner-Head Disagreement Escalation + Anti-Flapping Hysteresis
+/// World-Class Two-Head Fusion Classification Engine (pure Rust, supports `.json` and `.json.gz`).
 pub struct TwoHeadClassifier {
     model_net_gbdt: Option<TreeEnsemble>,
     model_net_et: Option<TreeEnsemble>,
@@ -104,23 +98,22 @@ pub struct TwoHeadClassifier {
 impl TwoHeadClassifier {
     pub fn load_from_dir<P: AsRef<Path>>(models_dir: P) -> Result<Self> {
         let dir = models_dir.as_ref();
-        let cfg_path = dir.join("fusion_config.json");
-        let config: FusionConfig = if cfg_path.exists() {
-            let raw = std::fs::read_to_string(&cfg_path)
-                .map_err(|e| ShadeError::Classifier(format!("read fusion_config: {e}")))?;
+        let config: FusionConfig = if let Some(cfg_path) = resolve_model_path(dir, "fusion_config")
+        {
+            let raw = read_json_or_gz(&cfg_path, "fusion_config")?;
             serde_json::from_str(&raw)
                 .map_err(|e| ShadeError::Classifier(format!("parse fusion_config: {e}")))?
         } else {
             FusionConfig::default()
         };
 
-        let model_net_gbdt = load_optional_tree(&dir.join("model_net_gbdt.json"))
-            .or_else(|| load_optional_tree(&dir.join("model_net.json")));
-        let model_net_et = load_optional_tree(&dir.join("model_net_et.json"));
-        let model_host_pmu = load_optional_tree(&dir.join("model_host_pmu.json"));
-        let model_host_nopmu = load_optional_tree(&dir.join("model_host_nopmu.json"));
-        let meta_fusion = load_optional_meta(&dir.join("meta_fusion.json"));
-        let isoforest = load_optional_iso(&dir.join("isoforest.json"));
+        let model_net_gbdt = load_optional_tree(dir, "model_net_gbdt")
+            .or_else(|| load_optional_tree(dir, "model_net"));
+        let model_net_et = load_optional_tree(dir, "model_net_et");
+        let model_host_pmu = load_optional_tree(dir, "model_host_pmu");
+        let model_host_nopmu = load_optional_tree(dir, "model_host_nopmu");
+        let meta_fusion = load_optional_meta(dir, "meta_fusion");
+        let isoforest = load_optional_iso(dir, "isoforest");
 
         let mut f_mean = [0.0; FEATURE_COUNT];
         let mut f_std = [1.0; FEATURE_COUNT];
@@ -149,7 +142,7 @@ impl TwoHeadClassifier {
             meta_loaded = meta_fusion.is_some(),
             isoforest_loaded = isoforest.is_some(),
             feature_schema = ?config.feature_schema,
-            "initialized Two-Head Fusion classifier"
+            "initialized Two-Head Fusion classifier (shade-core)"
         );
 
         Ok(Self {
@@ -165,6 +158,24 @@ impl TwoHeadClassifier {
         })
     }
 
+    pub fn feature_schema(&self) -> Option<&str> {
+        self.config.feature_schema.as_deref()
+    }
+
+    pub fn models_loaded_count(&self) -> usize {
+        [
+            self.model_net_gbdt.is_some(),
+            self.model_net_et.is_some(),
+            self.model_host_pmu.is_some(),
+            self.model_host_nopmu.is_some(),
+            self.meta_fusion.is_some(),
+            self.isoforest.is_some(),
+        ]
+        .into_iter()
+        .filter(|&b| b)
+        .count()
+    }
+
     fn uses_v4(&self) -> bool {
         self.config
             .feature_schema
@@ -172,15 +183,25 @@ impl TwoHeadClassifier {
             .is_some_and(|s| s.starts_with("v4"))
     }
 
+    fn uses_v4c(&self) -> bool {
+        self.config
+            .feature_schema
+            .as_deref()
+            .is_some_and(|s| s.starts_with("v4c"))
+    }
+
     /// Pure stateless probability prediction (no hysteresis/normalizer mutation).
-    /// Used directly by Python↔Rust bit-for-bit parity tests and `evaluate()`.
+    /// Used by Python↔Rust bit-for-bit parity tests, `evaluate()`, and Shadow-Fork host verification.
     pub fn predict_stateless(&self, pmu_available: bool, fv: &FeatureVector) -> StatelessPrediction {
         let arr28 = fv.to_array();
-        let v4 = fv.to_v4_array(pmu_available);
+        let v4 = if self.uses_v4c() {
+            fv.to_v4c_array(pmu_available)
+        } else {
+            fv.to_v4_array(pmu_available)
+        };
         let use_v4 = self.uses_v4();
         let feat_slice: &[f64] = if use_v4 { &v4 } else { &arr28 };
 
-        // 1. Network Head (dual OvR-Monotonic-GBDT + ExtraTrees blend, or single model, or fallback)
         let net_lgb_w = self
             .meta_fusion
             .as_ref()
@@ -210,7 +231,6 @@ impl TwoHeadClassifier {
             (None, None) => heuristic_net_fallback(fv),
         };
 
-        // 2. Host-Physics Head (auto-select PMU vs No-PMU specialist model)
         let (host_model, pmu_used) = if pmu_available && self.model_host_pmu.is_some() {
             (self.model_host_pmu.as_ref(), true)
         } else {
@@ -224,7 +244,6 @@ impl TwoHeadClassifier {
             None => heuristic_host_fallback(fv, pmu_available),
         };
 
-        // 3. Fused probabilities via calibrated dual 6-dim Meta-Stacker (or legacy static weights)
         let p_fused = if let Some(meta) = &self.meta_fusion {
             meta.predict_fused(&p_net, p_host[1], pmu_used)
         } else {
@@ -250,7 +269,6 @@ impl TwoHeadClassifier {
             pf
         };
 
-        // 4. Separate No-PMU-safe Isolation Forest OOD score (NEVER fed into 5-class stacking!)
         let iso_raw = if let Some(iso) = &self.isoforest {
             let mut iso_in = [0.0_f64; 27];
             for (dst, &v4_i) in iso_in.iter_mut().zip(V4_ISO_NOPMU_INDICES.iter()) {
@@ -291,12 +309,15 @@ impl TwoHeadClassifier {
             ..
         } = self.predict_stateless(pmu_available, fv);
 
-        // Per-Point sibling normalization + No-PMU-safe Isolation Forest OOD score
         let (template_drift_score, z_scores, baseline_arr) =
             self.normalizer.score_drift(source_point_id, &arr);
         let sibling_anomaly = AnomalyScorer::score(&z_scores, pmu_used);
         let iso_cal = if let Some(iso) = &self.isoforest {
-            let v4 = fv.to_v4_array(false); // strictly No-PMU
+            let v4 = if self.uses_v4c() {
+                fv.to_v4c_array(false)
+            } else {
+                fv.to_v4_array(false)
+            };
             let mut iso_in = [0.0_f64; 27];
             for (dst, &v4_i) in iso_in.iter_mut().zip(V4_ISO_NOPMU_INDICES.iter()) {
                 *dst = v4[v4_i];
@@ -316,10 +337,6 @@ impl TwoHeadClassifier {
         let predicted_class = ThreatClass::from_index(best_idx).unwrap_or(ThreatClass::Benign);
         let max_abuse_prob = p_fused[1..].iter().copied().fold(0.0_f64, f64::max);
 
-        // True Two-Head Disagreement:
-        // When host is a binary cryptominer specialist, compare miner probability directly
-        // (`|p_net[1] - p_host_miner|`), so scanners/C2/exfil NEVER trigger spurious disagreement,
-        // while a silent-net or decoy-web cryptominer (`p_host_miner >= 0.70, p_net[0] >= 0.65`) DOES!
         let (head_disagreement, disagreement_hot) = if self.config.specialist_binary_host {
             let p_hm = p_host[1];
             let dis = (p_net[1] - p_hm).abs();
@@ -335,7 +352,6 @@ impl TwoHeadClassifier {
             (dis, hot)
         };
 
-        // Hysteresis state update (2 consecutive 10s windows for AMBER, 3 for RED)
         let h = self.hysteresis.entry(machine_id.to_string()).or_default();
         if max_abuse_prob >= self.config.red_threshold {
             h.consec_red += 1;
@@ -413,7 +429,6 @@ impl TwoHeadClassifier {
             self.normalizer.observe_green(source_point_id, &arr);
         }
 
-        // Top-3 explainability attributions combining tree path weight & Z-score deviation
         let mut contribs: Vec<(usize, f64, &str)> = (0..FEATURE_COUNT)
             .filter(|&i| pmu_used || !(8..=10).contains(&i))
             .map(|i| {
@@ -465,6 +480,15 @@ impl TwoHeadClassifier {
     pub fn clear_hysteresis(&mut self, machine_id: &str) {
         self.hysteresis.remove(machine_id);
     }
+
+    /// Prune hysteresis entries for reaped/dead VMs to bound controller memory to O(live VMs).
+    pub fn prune_hysteresis(&mut self, live_ids: &HashSet<String>) {
+        self.hysteresis.retain(|id, _| live_ids.contains(id));
+    }
+
+    pub fn tracked_hysteresis_len(&self) -> usize {
+        self.hysteresis.len()
+    }
 }
 
 fn map_weights_to_raw(weights: &[f64], use_v4: bool) -> [f64; FEATURE_COUNT] {
@@ -482,11 +506,9 @@ fn map_weights_to_raw(weights: &[f64], use_v4: bool) -> [f64; FEATURE_COUNT] {
     out
 }
 
-fn load_optional_tree(path: &Path) -> Option<TreeEnsemble> {
-    if !path.exists() {
-        return None;
-    }
-    match TreeEnsemble::load(path) {
+fn load_optional_tree(dir: &Path, stem: &str) -> Option<TreeEnsemble> {
+    let path = resolve_model_path(dir, stem)?;
+    match TreeEnsemble::load(&path) {
         Ok(m) => Some(m),
         Err(err) => {
             tracing::warn!(path = %path.display(), error = %err, "failed to load tree model");
@@ -495,11 +517,9 @@ fn load_optional_tree(path: &Path) -> Option<TreeEnsemble> {
     }
 }
 
-fn load_optional_meta(path: &Path) -> Option<MetaFusionModel> {
-    if !path.exists() {
-        return None;
-    }
-    match MetaFusionModel::load(path) {
+fn load_optional_meta(dir: &Path, stem: &str) -> Option<MetaFusionModel> {
+    let path = resolve_model_path(dir, stem)?;
+    match MetaFusionModel::load(&path) {
         Ok(m) => Some(m),
         Err(err) => {
             tracing::warn!(path = %path.display(), error = %err, "failed to load meta_fusion model");
@@ -508,11 +528,9 @@ fn load_optional_meta(path: &Path) -> Option<MetaFusionModel> {
     }
 }
 
-fn load_optional_iso(path: &Path) -> Option<IsolationForest> {
-    if !path.exists() {
-        return None;
-    }
-    match IsolationForest::load(path) {
+fn load_optional_iso(dir: &Path, stem: &str) -> Option<IsolationForest> {
+    let path = resolve_model_path(dir, stem)?;
+    match IsolationForest::load(&path) {
         Ok(m) => Some(m),
         Err(err) => {
             tracing::warn!(path = %path.display(), error = %err, "failed to load isoforest model");
@@ -521,7 +539,6 @@ fn load_optional_iso(path: &Path) -> Option<IsolationForest> {
     }
 }
 
-/// Safe deterministic physics fallback when JSON models are absent (e.g. unit tests before `ml/train.py`).
 fn heuristic_net_fallback(fv: &FeatureVector) -> ([f64; 5], [f64; FEATURE_COUNT]) {
     let mut p = [0.85, 0.03, 0.04, 0.04, 0.04];
     let mut w = [0.0; FEATURE_COUNT];
@@ -530,6 +547,7 @@ fn heuristic_net_fallback(fv: &FeatureVector) -> ([f64; 5], [f64; FEATURE_COUNT]
         w[21] = 0.6;
         w[20] = 0.4;
     } else if fv.net_iat_cv_60s < 0.25
+        && fv.net_egress_bps >= 15.0
         && fv.net_pkt_size_mean_egress > 40.0
         && fv.net_pkt_size_mean_egress < 350.0
     {

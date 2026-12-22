@@ -59,6 +59,10 @@ pub struct ClusterStatusResponse {
     pub max_concurrent_shadows: usize,
     pub contained_machines: usize,
     pub pmu_mode: String,
+    #[serde(default)]
+    pub auth_enabled: bool,
+    #[serde(default)]
+    pub transparent_sinkhole_cidr: Option<String>,
     pub privacy: PrivacyCounters,
     pub uptime_sec: u64,
 }
@@ -82,9 +86,28 @@ pub struct MachineView {
     pub cpu_sparkline: Vec<f64>,
     pub net_sparkline: Vec<f64>,
     pub is_contained: bool,
+    #[serde(default)]
+    pub containment_diff: Option<String>,
     pub forensic_point_id: Option<String>,
     pub active_case_id: Option<String>,
     pub last_seen: DateTime<Utc>,
+}
+
+/// Self-audit verification report returned by `GET /api/v1/verify` and `shade-ctl verify`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyCheck {
+    pub name: String,
+    pub passed: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyReport {
+    pub ok: bool,
+    pub checked_at: DateTime<Utc>,
+    pub inference_latency_us: f64,
+    pub feature_schema: String,
+    pub checks: Vec<VerifyCheck>,
 }
 
 /// Request to update global or label-scoped policy mode.

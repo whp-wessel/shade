@@ -37,6 +37,10 @@ struct Args {
     )]
     controller_url: String,
 
+    /// Optional Bearer token for controller ingest authentication
+    #[arg(long, env = "SHADE_INGEST_KEY")]
+    ingest_key: Option<String>,
+
     /// Path to compiled shade_ebpf.o ELF object
     #[arg(
         long,
@@ -364,7 +368,11 @@ async fn main() -> anyhow::Result<()> {
                     "{}/api/v1/ingest/features",
                     args.controller_url.trim_end_matches('/')
                 );
-                if let Err(err) = http.post(&url).json(&batch).send().await {
+                let mut req = http.post(&url).json(&batch);
+                if let Some(ref key) = args.ingest_key {
+                    req = req.bearer_auth(key);
+                }
+                if let Err(err) = req.send().await {
                     tracing::debug!(error = %err, "failed to post feature batch to controller");
                 }
             }

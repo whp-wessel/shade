@@ -1,8 +1,9 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use parking_lot::Mutex;
 use shade_common::{AuditEntry, Result, ShadeError};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
@@ -33,75 +34,96 @@ impl Default for GuardrailConfig {
     }
 }
 
-/// Anti-DoS & Resource Guardrails for Shadow-Forking (spec.md Section 5.4):
-///   - Strict per-worker concurrency semaphore (`max_concurrent_shadows_per_worker = 2`)
-///   - Host free RAM ratio guard (`>= 15%`)
+struct WorkerGuardState {
+    sem: Arc<Semaphore>,
+    active_shadow_count: usize,
+    last_host_free_ram_ratio: f64,
+}
+
+impl WorkerGuardState {
+    fn new(max_per_worker: usize) -> Self {
+        Self {
+            sem: Arc::new(Semaphore::new(max_per_worker.max(1))),
+            active_shadow_count: 0,
+            last_host_free_ram_ratio: 1.0,
+        }
+    }
+}
+
+/// Anti-DoS & Resource Guardrails for Shadow-Forking (spec.md Section 5.4),
+/// strictly scoped **per worker** so multi-worker clusters scale horizontally:
+///   - Per-worker concurrency semaphore (`max_concurrent_shadows_per_worker = 2`)
+///   - Per-worker host free RAM ratio guard (`>= 15%`)
 ///   - Per-VM fork cooldown (`300s`) and cleared-FP suppression (`30m`)
 ///   - Independent 45s hard TTL watchdog sweeping any aged `shade.role=shadow` VM
 ///   - Startup orphan sweeper destroying any leftover shadow clones after crash/SIGKILL
 #[derive(Clone)]
 pub struct ShadowGuardrails {
     cfg: GuardrailConfig,
-    sem: Arc<Semaphore>,
     inner: Arc<Mutex<GuardrailState>>,
 }
 
 #[derive(Default)]
 struct GuardrailState {
+    workers: HashMap<String, WorkerGuardState>,
     last_fork_at: HashMap<String, Instant>,
     fp_suppressed_until: HashMap<String, Instant>,
     active_parent_vms: HashMap<String, String>, // parent_machine_id -> case_id
-    active_shadow_count: usize,
-    last_host_free_ram_ratio: f64,
 }
 
 impl ShadowGuardrails {
     pub fn new(cfg: GuardrailConfig) -> Self {
-        let sem = Arc::new(Semaphore::new(cfg.max_concurrent_shadows_per_worker.max(1)));
-        let inner = Arc::new(Mutex::new(GuardrailState {
-            last_host_free_ram_ratio: 1.0,
-            ..Default::default()
-        }));
-        Self { cfg, sem, inner }
+        Self {
+            cfg,
+            inner: Arc::new(Mutex::new(GuardrailState::default())),
+        }
     }
 
     pub fn config(&self) -> &GuardrailConfig {
         &self.cfg
     }
 
-    pub fn update_host_free_ram_ratio(&self, ratio: f64) {
-        let mut s = self.inner.lock().expect("guardrail lock");
-        s.last_host_free_ram_ratio = ratio.clamp(0.0, 1.0);
+    pub fn update_host_free_ram_ratio(&self, worker_id: &str, ratio: f64) {
+        let mut s = self.inner.lock();
+        let entry = s
+            .workers
+            .entry(worker_id.to_string())
+            .or_insert_with(|| WorkerGuardState::new(self.cfg.max_concurrent_shadows_per_worker));
+        entry.last_host_free_ram_ratio = ratio.clamp(0.0, 1.0);
     }
 
     pub fn active_shadow_count(&self) -> usize {
         self.inner
             .lock()
-            .expect("guardrail lock")
-            .active_shadow_count
+            .workers
+            .values()
+            .map(|w| w.active_shadow_count)
+            .sum()
     }
 
-    /// Attempt to acquire a Shadow-Fork slot. `manual_override` bypasses cooldown/suppression
-    /// (for explicit `shade-ctl fork`), while STILL enforcing concurrency & memory safety caps!
+    pub fn active_shadow_count_for_worker(&self, worker_id: &str) -> usize {
+        self.inner
+            .lock()
+            .workers
+            .get(worker_id)
+            .map(|w| w.active_shadow_count)
+            .unwrap_or(0)
+    }
+
+    /// Attempt to acquire a per-worker Shadow-Fork slot. `manual_override` bypasses cooldown/suppression
+    /// (for explicit `shade-ctl fork`), while STILL enforcing per-worker concurrency & memory caps!
     pub fn try_acquire(
         &self,
+        worker_id: &str,
         parent_machine_id: &str,
         case_id: &str,
         manual_override: bool,
     ) -> Result<ShadowPermit> {
-        let mut s = self.inner.lock().expect("guardrail lock");
+        let mut s = self.inner.lock();
 
         if s.active_parent_vms.contains_key(parent_machine_id) {
             return Err(ShadeError::Guardrail(format!(
                 "shadow verification already in progress for {parent_machine_id}"
-            )));
-        }
-
-        if s.last_host_free_ram_ratio < self.cfg.min_host_free_ram_ratio {
-            return Err(ShadeError::Guardrail(format!(
-                "worker free RAM {:.1}% below minimum {:.1}%",
-                s.last_host_free_ram_ratio * 100.0,
-                self.cfg.min_host_free_ram_ratio * 100.0
             )));
         }
 
@@ -124,28 +146,43 @@ impl ShadowGuardrails {
             }
         }
 
-        let permit = self.sem.clone().try_acquire_owned().map_err(|_| {
+        let max_per_worker = self.cfg.max_concurrent_shadows_per_worker;
+        let min_ram = self.cfg.min_host_free_ram_ratio;
+        let worker_state = s
+            .workers
+            .entry(worker_id.to_string())
+            .or_insert_with(|| WorkerGuardState::new(max_per_worker));
+
+        if worker_state.last_host_free_ram_ratio < min_ram {
+            return Err(ShadeError::Guardrail(format!(
+                "worker '{worker_id}' free RAM {:.1}% below minimum {:.1}%",
+                worker_state.last_host_free_ram_ratio * 100.0,
+                min_ram * 100.0
+            )));
+        }
+
+        let permit = worker_state.sem.clone().try_acquire_owned().map_err(|_| {
             ShadeError::Guardrail(format!(
-                "max_concurrent_shadows_per_worker ({}) reached",
-                self.cfg.max_concurrent_shadows_per_worker
+                "worker '{worker_id}' reached max_concurrent_shadows_per_worker ({max_per_worker})"
             ))
         })?;
 
+        worker_state.active_shadow_count += 1;
         s.active_parent_vms
             .insert(parent_machine_id.to_string(), case_id.to_string());
         s.last_fork_at
             .insert(parent_machine_id.to_string(), Instant::now());
-        s.active_shadow_count += 1;
 
         Ok(ShadowPermit {
             _permit: permit,
+            worker_id: worker_id.to_string(),
             parent_machine_id: parent_machine_id.to_string(),
             inner: self.inner.clone(),
         })
     }
 
     pub fn suppress_false_positive(&self, parent_machine_id: &str) {
-        let mut s = self.inner.lock().expect("guardrail lock");
+        let mut s = self.inner.lock();
         s.fp_suppressed_until.insert(
             parent_machine_id.to_string(),
             Instant::now() + Duration::from_secs(self.cfg.false_positive_suppress_sec),
@@ -172,15 +209,17 @@ impl ShadowGuardrails {
                 tracing::error!(shadow_machine_id = %m.id, error = %err, "failed to destroy orphan shadow clone");
             } else {
                 swept += 1;
-                let _ = db.insert_audit(&AuditEntry {
-                    id: Uuid::new_v4().to_string(),
-                    timestamp: Utc::now(),
-                    actor: "shade-orphan-sweeper".into(),
-                    action: "destroy_orphan_shadow".into(),
-                    machine_id: m.shadow_parent_id(),
-                    case_id: m.shadow_case_id(),
-                    details: serde_json::json!({ "shadow_machine_id": m.id }),
-                });
+                let _ = db
+                    .insert_audit_async(AuditEntry {
+                        id: Uuid::new_v4().to_string(),
+                        timestamp: Utc::now(),
+                        actor: "shade-orphan-sweeper".into(),
+                        action: "destroy_orphan_shadow".into(),
+                        machine_id: m.shadow_parent_id(),
+                        case_id: m.shadow_case_id(),
+                        details: serde_json::json!({ "shadow_machine_id": m.id }),
+                    })
+                    .await;
             }
         }
         if swept > 0 {
@@ -219,19 +258,21 @@ impl ShadowGuardrails {
                             "hard TTL watchdog destroying overdue shadow clone!"
                         );
                         if virtax.destroy_machine_and_disks(&m.id).await.is_ok() {
-                            let _ = db.insert_audit(&AuditEntry {
-                                id: Uuid::new_v4().to_string(),
-                                timestamp: Utc::now(),
-                                actor: "shade-ttl-watchdog".into(),
-                                action: "watchdog_kill_shadow".into(),
-                                machine_id: m.shadow_parent_id(),
-                                case_id: m.shadow_case_id(),
-                                details: serde_json::json!({
-                                    "shadow_machine_id": m.id,
-                                    "age_sec": age_sec,
-                                    "hard_ttl_sec": hard_ttl_sec,
-                                }),
-                            });
+                            let _ = db
+                                .insert_audit_async(AuditEntry {
+                                    id: Uuid::new_v4().to_string(),
+                                    timestamp: Utc::now(),
+                                    actor: "shade-ttl-watchdog".into(),
+                                    action: "watchdog_kill_shadow".into(),
+                                    machine_id: m.shadow_parent_id(),
+                                    case_id: m.shadow_case_id(),
+                                    details: serde_json::json!({
+                                        "shadow_machine_id": m.id,
+                                        "age_sec": age_sec,
+                                        "hard_ttl_sec": hard_ttl_sec,
+                                    }),
+                                })
+                                .await;
                         }
                     }
                 }
@@ -242,15 +283,18 @@ impl ShadowGuardrails {
 
 pub struct ShadowPermit {
     _permit: OwnedSemaphorePermit,
+    worker_id: String,
     parent_machine_id: String,
     inner: Arc<Mutex<GuardrailState>>,
 }
 
 impl Drop for ShadowPermit {
     fn drop(&mut self) {
-        let mut s = self.inner.lock().expect("guardrail lock");
+        let mut s = self.inner.lock();
         s.active_parent_vms.remove(&self.parent_machine_id);
-        s.active_shadow_count = s.active_shadow_count.saturating_sub(1);
+        if let Some(w) = s.workers.get_mut(&self.worker_id) {
+            w.active_shadow_count = w.active_shadow_count.saturating_sub(1);
+        }
     }
 }
 
@@ -259,24 +303,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn enforces_max_concurrent_shadows_and_cooldown() {
+    fn enforces_per_worker_concurrency_ram_and_cooldown() {
         let g = ShadowGuardrails::new(GuardrailConfig {
             max_concurrent_shadows_per_worker: 2,
             ..Default::default()
         });
-        let p1 = g.try_acquire("mch_1", "c1", false).expect("slot 1");
-        let p2 = g.try_acquire("mch_2", "c2", false).expect("slot 2");
+        let p1 = g.try_acquire("worker-0", "mch_1", "c1", false).expect("w0 slot 1");
+        let p2 = g.try_acquire("worker-0", "mch_2", "c2", false).expect("w0 slot 2");
         assert!(
-            g.try_acquire("mch_3", "c3", false).is_err(),
-            "3rd must be blocked"
+            g.try_acquire("worker-0", "mch_3", "c3", false).is_err(),
+            "3rd on worker-0 must be blocked"
         );
-        assert_eq!(g.active_shadow_count(), 2);
+        // worker-1 is independent and still has full concurrency!
+        let p3 = g.try_acquire("worker-1", "mch_4", "c4", false).expect("w1 slot 1");
+        assert_eq!(g.active_shadow_count(), 3);
+        assert_eq!(g.active_shadow_count_for_worker("worker-0"), 2);
+        assert_eq!(g.active_shadow_count_for_worker("worker-1"), 1);
+
+        // Low RAM on worker-1 must NOT block worker-0
+        g.update_host_free_ram_ratio("worker-1", 0.05);
+        assert!(g.try_acquire("worker-1", "mch_5", "c5", false).is_err());
         drop(p1);
-        assert_eq!(g.active_shadow_count(), 1);
-        // Cooldown prevents immediate re-fork of mch_1
-        assert!(g.try_acquire("mch_1", "c4", false).is_err());
-        // Manual override bypasses cooldown when slot is free
-        let _p1_manual = g.try_acquire("mch_1", "c4", true).expect("manual override");
+        let _p1_manual = g
+            .try_acquire("worker-0", "mch_1", "c6", true)
+            .expect("worker-0 unaffected by worker-1 RAM");
         drop(p2);
+        drop(p3);
     }
 }

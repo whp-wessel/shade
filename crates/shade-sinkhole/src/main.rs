@@ -23,6 +23,10 @@ struct Args {
     )]
     controller_url: String,
 
+    /// Optional Bearer token for controller ingest authentication
+    #[arg(long, env = "SHADE_INGEST_KEY")]
+    ingest_key: Option<String>,
+
     /// Sinkhole bind IP address
     #[arg(long, env = "SHADE_SINKHOLE_BIND", default_value = "0.0.0.0")]
     bind_ip: IpAddr,
@@ -129,12 +133,12 @@ async fn main() -> anyhow::Result<()> {
             Some(ev) = rx.recv() => {
                 batch.push(ev);
                 if batch.len() >= 128 {
-                    flush_events(&http, &ingest_url, &args.sinkhole_id, &mut batch).await;
+                    flush_events(&http, &ingest_url, args.ingest_key.as_deref(), &args.sinkhole_id, &mut batch).await;
                 }
             }
             _ = flush_interval.tick() => {
                 if !batch.is_empty() {
-                    flush_events(&http, &ingest_url, &args.sinkhole_id, &mut batch).await;
+                    flush_events(&http, &ingest_url, args.ingest_key.as_deref(), &args.sinkhole_id, &mut batch).await;
                 }
             }
         }
@@ -146,6 +150,7 @@ async fn main() -> anyhow::Result<()> {
 async fn flush_events(
     http: &reqwest::Client,
     url: &str,
+    ingest_key: Option<&str>,
     sinkhole_id: &str,
     batch: &mut Vec<SinkholeEvent>,
 ) {
@@ -154,7 +159,11 @@ async fn flush_events(
         sinkhole_id: sinkhole_id.to_string(),
         events,
     };
-    if let Err(err) = http.post(url).json(&payload).send().await {
+    let mut req = http.post(url).json(&payload);
+    if let Some(key) = ingest_key {
+        req = req.bearer_auth(key);
+    }
+    if let Err(err) = req.send().await {
         tracing::debug!(error = %err, "failed to flush SinkholeEvents to controller");
     }
 }

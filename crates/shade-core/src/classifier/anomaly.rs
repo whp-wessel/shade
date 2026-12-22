@@ -3,10 +3,11 @@ use std::path::Path;
 use serde::Deserialize;
 use shade_common::{FEATURE_COUNT, Result, ShadeError};
 
+use crate::io::read_json_or_gz;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 enum IsoNode {
-    /// External leaf storing training subsample node count `n` (for Liu et al. `c(n)` adjustment).
     Leaf { n: usize },
     Split {
         f: usize,
@@ -21,13 +22,10 @@ struct IsoTree {
     nodes: Vec<IsoNode>,
 }
 
-/// Pure-Rust Isolation Forest loaded from `models/isoforest.json` (1:1 match to `sklearn.ensemble.IsolationForest`).
-/// Trained strictly on benign + hard-negative windows to flag unseen zero-day / OOD workloads.
+/// Pure-Rust Isolation Forest loaded from `models/isoforest.json(.gz)` (1:1 match to sklearn).
 #[derive(Debug, Clone, Deserialize)]
 pub struct IsolationForest {
     pub max_samples: usize,
-    /// Optional quantile calibration pivot so normal benign scores map cleanly into `[0.0, 0.5)`
-    /// and true anomalies map into `(0.65, 1.0]`.
     #[serde(default = "default_pivot")]
     pub raw_pivot: f64,
     #[serde(default = "default_slope")]
@@ -44,16 +42,12 @@ fn default_slope() -> f64 {
 
 impl IsolationForest {
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let raw = std::fs::read_to_string(path.as_ref()).map_err(|e| {
-            ShadeError::Classifier(format!("read isoforest {}: {e}", path.as_ref().display()))
-        })?;
+        let raw = read_json_or_gz(path.as_ref(), "isoforest")?;
         serde_json::from_str(&raw).map_err(|e| {
             ShadeError::Classifier(format!("parse isoforest {}: {e}", path.as_ref().display()))
         })
     }
 
-    /// Raw Liu et al. (2008) anomaly score `2^(-E(h(x)) / c(max_samples))` ∈ `(0, 1]`.
-    /// Matches `sklearn.ensemble.IsolationForest._compute_chunked_score_samples` (i.e. `-score_samples`).
     pub fn raw_anomaly_score(&self, features: &[f64]) -> f64 {
         if self.trees.is_empty() {
             return 0.0;
@@ -71,7 +65,6 @@ impl IsolationForest {
                     IsoNode::Split { f, thr, l, r } => {
                         let val = features.get(*f).copied().unwrap_or(0.0);
                         let clean = if val.is_finite() { val } else { 0.0 };
-                        // Match scikit-learn IsolationForest's internal float32 split comparison
                         idx = if (clean as f32) <= (*thr as f32) { *l } else { *r };
                         depth += 1;
                         if depth > 64 {
@@ -87,7 +80,6 @@ impl IsolationForest {
         2.0_f64.powf(-mean_depth / c_n).clamp(0.0, 1.0)
     }
 
-    /// Calibrated anomaly probability in `[0, 1]` via sigmoid around benign p99 pivot.
     pub fn calibrated_score(&self, features: &[f64]) -> f64 {
         let raw = self.raw_anomaly_score(features);
         let z = self.raw_slope * (raw - self.raw_pivot);
@@ -95,7 +87,6 @@ impl IsolationForest {
     }
 }
 
-/// Average path length of unsuccessful search in a BST of `n` elements (Liu et al. 2008).
 #[inline]
 pub fn average_path_length(n: usize) -> f64 {
     if n <= 1 {
@@ -108,8 +99,6 @@ pub fn average_path_length(n: usize) -> f64 {
     }
 }
 
-/// Regularized Mahalanobis + outlier-tail unsupervised anomaly scorer returning `score ∈ [0, 1]`.
-/// Operates directly on sibling-normalized Z-scores (ignoring PMU columns when `pmu_available == false`).
 pub struct AnomalyScorer;
 
 impl AnomalyScorer {

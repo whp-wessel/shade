@@ -1,31 +1,36 @@
 use std::convert::Infallible;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path, State};
-use axum::http::{StatusCode, Uri, header};
+use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
+use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use chrono::Utc;
 use futures::stream::Stream;
 use rust_embed::RustEmbed;
 use shade_common::{
-    ContainRequest, FeatureIngestBatch, ForkTriggerResponse, SinkholeIngestBatch, ThreatClass,
-    UpdatePolicyRequest,
+    ContainRequest, FeatureIngestBatch, FeatureVector, ForkTriggerResponse, SinkholeIngestBatch,
+    ThreatClass, UpdatePolicyRequest, VerifyCheck, VerifyReport,
 };
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
+use crate::auth::{AuthConfig, require_ingest_auth, require_operator_auth};
 use crate::state::AppState;
+use crate::virtax::{build_quarantine_egress, verify_quarantine_egress_policy};
 
 #[derive(RustEmbed)]
 #[folder = "../../ui/dist"]
 struct UiAssets;
 
-pub fn build_router(state: AppState) -> Router {
-    Router::new()
+pub fn build_router(state: AppState, auth: AuthConfig, cors_origins: &[String]) -> Router {
+    let operator_routes = Router::new()
         .route("/api/v1/status", get(get_status))
+        .route("/api/v1/verify", get(run_verify))
         .route("/api/v1/machines", get(list_machines))
         .route("/api/v1/machines/{id}", get(get_machine))
         .route("/api/v1/machines/{id}/fork", post(manual_fork))
@@ -37,16 +42,128 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/audit", get(list_audit))
         .route("/api/v1/audit/export", get(export_bundle))
         .route("/api/v1/policy", put(update_policy))
+        .route("/api/v1/stream", get(sse_stream))
+        .layer(middleware::from_fn_with_state(
+            auth.clone(),
+            require_operator_auth,
+        ));
+
+    let ingest_routes = Router::new()
         .route("/api/v1/ingest/features", post(ingest_features))
         .route("/api/v1/ingest/sinkhole", post(ingest_sinkhole))
-        .route("/api/v1/stream", get(sse_stream))
+        .layer(middleware::from_fn_with_state(auth, require_ingest_auth));
+
+    let origins: Vec<HeaderValue> = cors_origins
+        .iter()
+        .filter_map(|o| HeaderValue::from_str(o.trim()).ok())
+        .collect();
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::OPTIONS])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::HeaderName::from_static("x-shade-token"),
+        ]);
+
+    Router::new()
+        .route("/api/v1/health", get(health_check))
+        .merge(operator_routes)
+        .merge(ingest_routes)
         .fallback(serve_ui)
-        .layer(CorsLayer::permissive())
+        .layer(cors)
         .with_state(state)
+}
+
+async fn health_check() -> impl IntoResponse {
+    Json(serde_json::json!({ "status": "ok" }))
 }
 
 async fn get_status(State(state): State<AppState>) -> impl IntoResponse {
     Json(state.cluster_status())
+}
+
+async fn run_verify(State(state): State<AppState>) -> impl IntoResponse {
+    let status = state.cluster_status();
+    let (schema, loaded_count, latency_us) = {
+        let clf = state.classifier.lock();
+        let schema = clf.feature_schema().unwrap_or("legacy_28").to_string();
+        let loaded = clf.models_loaded_count();
+        let sample = FeatureVector::default();
+        let t0 = Instant::now();
+        for _ in 0..50 {
+            let _ = clf.predict_stateless(true, &sample);
+        }
+        let lat = t0.elapsed().as_secs_f64() * 1e6 / 50.0;
+        (schema, loaded, lat)
+    };
+
+    let q_egress = build_quarantine_egress(state.orchestrator.sinkhole_cidr());
+    let q_verified =
+        verify_quarantine_egress_policy(&q_egress, state.orchestrator.sinkhole_cidr()).is_ok();
+    let btf_present = std::path::Path::new("/sys/kernel/btf/vmlinux").exists();
+    let privacy_ok = status.privacy.guest_ram_bytes_read == 0
+        && status.privacy.guest_disk_bytes_read == 0
+        && status.privacy.l7_payload_bytes_read == 0
+        && status.privacy.in_guest_exec_calls == 0;
+
+    let checks = vec![
+        VerifyCheck {
+            name: "Zero-Inspection Privacy Invariant".into(),
+            passed: privacy_ok,
+            detail: format!(
+                "0 B guest RAM | 0 B guest disk | 0 B L7 payload | 0 exec ({} headers, {} KVM exits)",
+                status.privacy.l3_l4_headers_observed, status.privacy.kvm_exits_counted
+            ),
+        },
+        VerifyCheck {
+            name: "Pure-Rust ML Engine & Latency".into(),
+            passed: loaded_count >= 5 && latency_us < 1000.0,
+            detail: format!(
+                "schema={schema}, {loaded_count}/6 artifacts loaded, mean={latency_us:.1} µs/window"
+            ),
+        },
+        VerifyCheck {
+            name: "Quarantine Fail-Closed Isolation Policy".into(),
+            passed: q_verified,
+            detail: match state.orchestrator.sinkhole_cidr() {
+                Some(cidr) => format!("Allow({cidr}) + Deny(0.0.0.0/0) verified"),
+                None => "Egress::Nothing (deny all) verified".into(),
+            },
+        },
+        VerifyCheck {
+            name: "Controller API Authentication".into(),
+            passed: state.auth_enabled,
+            detail: if state.auth_enabled {
+                "Constant-time Bearer token auth active (SHADE_API_KEY / SHADE_INGEST_KEY)".into()
+            } else {
+                "WARNING: running without SHADE_API_KEY (loopback dev mode only)".into()
+            },
+        },
+        VerifyCheck {
+            name: "Kernel BTF / CO-RE Host Support".into(),
+            passed: btf_present,
+            detail: if btf_present {
+                "/sys/kernel/btf/vmlinux present".into()
+            } else {
+                "/sys/kernel/btf/vmlinux not on controller host (expected on Linux worker)".into()
+            },
+        },
+        VerifyCheck {
+            name: "Hardware PMU Telemetry Mode".into(),
+            passed: true,
+            detail: format!("mode={} (automatic no-PMU fallback supported)", status.pmu_mode),
+        },
+    ];
+
+    let ok = privacy_ok && q_verified && loaded_count >= 5;
+    Json(VerifyReport {
+        ok,
+        checked_at: Utc::now(),
+        inference_latency_us: latency_us,
+        feature_schema: schema,
+        checks,
+    })
 }
 
 async fn list_machines(State(state): State<AppState>) -> impl IntoResponse {
@@ -99,12 +216,18 @@ async fn contain_machine(
     let reason = req
         .reason
         .unwrap_or_else(|| "Manual operator egress quarantine".into());
-    let snap = state
+    let threat_class = state
+        .get_machine_view(&id)
+        .map(|m| m.predicted_class)
+        .unwrap_or(ThreatClass::Benign);
+
+    let snaps = state
         .containment
         .contain_machine(
             &id,
             "operator",
             &reason,
+            threat_class,
             req.egress_policy,
             req.forensic_point_id.clone(),
             None,
@@ -112,26 +235,46 @@ async fn contain_machine(
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
 
-    state.mark_machine_contained(&id, snap.forensic_point_id.clone());
-    Ok(Json(snap))
+    let diff = Some(
+        snaps
+            .iter()
+            .filter_map(|s| s.egress_diff.as_deref())
+            .collect::<Vec<_>>()
+            .join(" | "),
+    )
+    .filter(|s| !s.is_empty());
+    let first = snaps.first().cloned().ok_or_else(|| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "no NIC snapshots produced".into(),
+        )
+    })?;
+    state.mark_machine_contained(&id, first.forensic_point_id.clone(), diff);
+    Ok(Json(first))
 }
 
 async fn restore_machine(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> std::result::Result<impl IntoResponse, (StatusCode, String)> {
-    let snap = state
+    let snaps = state
         .containment
         .restore_machine(&id, "operator")
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
 
     state.mark_machine_restored(&id);
-    Ok(Json(snap))
+    let first = snaps.into_iter().next().ok_or_else(|| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "no restored NIC snapshot".into(),
+        )
+    })?;
+    Ok(Json(first))
 }
 
 async fn list_cases(State(state): State<AppState>) -> impl IntoResponse {
-    Json(state.db.list_cases(100).unwrap_or_default())
+    Json(state.db.list_cases_async(100).await.unwrap_or_default())
 }
 
 async fn get_case(
@@ -140,29 +283,35 @@ async fn get_case(
 ) -> std::result::Result<impl IntoResponse, (StatusCode, String)> {
     state
         .db
-        .get_case(&id)
+        .get_case_async(id.clone())
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map(Json)
         .ok_or_else(|| (StatusCode::NOT_FOUND, format!("case {id} not found")))
 }
 
 async fn list_alerts(State(state): State<AppState>) -> impl IntoResponse {
-    Json(state.db.list_alerts(100).unwrap_or_default())
+    Json(state.db.list_alerts_async(100).await.unwrap_or_default())
 }
 
 async fn list_audit(State(state): State<AppState>) -> impl IntoResponse {
-    Json(state.db.list_audit(200).unwrap_or_default())
+    Json(state.db.list_audit_async(200).await.unwrap_or_default())
 }
 
 async fn export_bundle(State(state): State<AppState>) -> impl IntoResponse {
+    let (cases, alerts, audit) = tokio::join!(
+        state.db.list_cases_async(200),
+        state.db.list_alerts_async(200),
+        state.db.list_audit_async(200),
+    );
     let bundle = serde_json::json!({
         "exported_at": chrono::Utc::now(),
         "privacy_guarantee": state.privacy_counters(),
         "status": state.cluster_status(),
         "machines": state.list_machines(),
-        "cases": state.db.list_cases(200).unwrap_or_default(),
-        "alerts": state.db.list_alerts(200).unwrap_or_default(),
-        "audit": state.db.list_audit(200).unwrap_or_default(),
+        "cases": cases.unwrap_or_default(),
+        "alerts": alerts.unwrap_or_default(),
+        "audit": audit.unwrap_or_default(),
     });
     Json(bundle)
 }
@@ -171,7 +320,7 @@ async fn update_policy(
     State(state): State<AppState>,
     Json(req): Json<UpdatePolicyRequest>,
 ) -> impl IntoResponse {
-    state.set_policy(req.mode, req.label_selector);
+    state.set_policy(req.mode, req.label_selector).await;
     Json(state.cluster_status())
 }
 
@@ -251,5 +400,137 @@ fn mime_for_path(path: &str) -> &'static str {
         "application/json"
     } else {
         "application/octet-stream"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path as StdPath;
+    use std::sync::Arc;
+
+    use axum::body::Body;
+    use axum::http::Request;
+    use parking_lot::Mutex;
+    use shade_common::PolicyMode;
+    use shade_core::classifier::TwoHeadClassifier;
+    use shade_core::policy::ContainmentProfileConfig;
+    use tokio::sync::broadcast;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::containment::ContainmentEngine;
+    use crate::db::ShadeDb;
+    use crate::shadow::{GuardrailConfig, ShadowGuardrails, ShadowOrchestrator};
+    use crate::virtax::MockVirtaxClient;
+
+    #[tokio::test]
+    async fn auth_rejects_missing_and_wrong_tokens_and_separates_ingest_key() {
+        let mock = Arc::new(MockVirtaxClient::new());
+        let db = ShadeDb::open_in_memory().unwrap();
+        let clf = Arc::new(Mutex::new(
+            TwoHeadClassifier::load_from_dir(StdPath::new("/nonexistent")).unwrap(),
+        ));
+        let guard = ShadowGuardrails::new(GuardrailConfig::default());
+        let orch = ShadowOrchestrator::new(
+            mock.clone(),
+            db.clone(),
+            guard,
+            clf.clone(),
+            None,
+            Arc::new(|_| {}),
+        );
+        let cont = ContainmentEngine::new(
+            mock.clone(),
+            db.clone(),
+            ContainmentProfileConfig::default(),
+            None,
+        );
+        let (tx, _) = broadcast::channel(16);
+        let state = AppState::new(
+            db,
+            mock,
+            clf,
+            orch,
+            cont,
+            tx,
+            PolicyMode::Observe,
+            true,
+        );
+        let auth = AuthConfig::new(Some("op-secret".into()), Some("ingest-secret".into()));
+        let app = build_router(state, auth, &["http://127.0.0.1:8080".into()]);
+
+        // 1. Public health endpoint succeeds without token
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/v1/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 2. Operator endpoint rejects unauthenticated & ingest token
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/v1/status").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/status")
+                    .header(header::AUTHORIZATION, "Bearer ingest-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. Operator endpoint accepts op-secret
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/status")
+                    .header(header::AUTHORIZATION, "Bearer op-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 4. Ingest endpoint rejects op-secret, accepts ingest-secret
+        let empty_sink = r#"{"sinkhole_id":"s0","events":[]}"#;
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/ingest/sinkhole")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer op-secret")
+                    .body(Body::from(empty_sink))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/ingest/sinkhole")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer ingest-secret")
+                    .body(Body::from(empty_sink))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
     }
 }

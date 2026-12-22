@@ -1,0 +1,15 @@
+[package]
+name = "shade-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Embeddable, zero-inspection abuse classifier, Shadow-Fork verdict engine, and containment policy core for Virtax"
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shade-common.workspace = true
+tracing.workspace = true
