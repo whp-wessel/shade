@@ -12,6 +12,7 @@
 - [x] **Phase 8 — World-Class Classifier Optimization (25 Iterations + Red-Team Audit + One-Shot Locked Test)**
 - [x] **Phase 9 — Production Hardening, Transparent Zero-Payload Sinkhole, `v4c_31` ML Polish & Upstream Virtax Merge-Readiness**
 - [x] **Phase 10 — Security Audit Fixes, True `shade-core` Trait Unification, Balanced 15-VM v2 Holdout & GitHub Release**
+- [x] **Phase 11 — Operator Web UI Redesign**
 
 ---
 
@@ -53,7 +54,7 @@
 - Verified Live Virtax Quarantine Escape Test (`security_and_guardrails::live_virtax_quarantine_escape_test`): `DNS=BLOCKED`, `HTTPS=BLOCKED`, `PROD=BLOCKED` (100% isolated).
 - Verified End-to-End Live Demo Loop (`demo/run-demo.sh`): 5 VMs forked from one shared Virtax `Point` — `demo-benign-web` (`99.1% benign`) and `demo-benign-build` (`95.7% benign`) stayed `GREEN` and untouched; `demo-sim-scanner` (92ms capture / 92ms boot / 2,599 SYNs), `demo-sim-miner` (339ms / 98ms), and `demo-sim-c2` (118ms / 95ms / 5 callbacks) were all automatically detected, Shadow-Fork confirmed, and surgically egress-contained with 0 leftover shadow clones.
 - Verified reversible `shade-ctl restore` (`out: nothing` → `out: everything`), live policy mode switching (`observe` / `shadow_verify` / `auto_contain` + per-label `tier=infra`), embedded UI `HTTP 200`, and 11-VM scale overhead (**12.2 MB RSS**, **0.14% host CPU**).
-- Authored submission-ready `README.md`, `LICENSE`, `demo/VIDEO_SCRIPT.md`, and `deploy/install.sh` + systemd units.
+- Authored submission-ready `README.md`, `LICENSE`, and `deploy/install.sh` + systemd units.
 
 ### Phase 8 — World-Class Classifier Optimization & One-Shot Locked Test — Completed (2026-12-22)
 - **Telemetry Fidelity Fixes (`shade_ebpf.c`, `ebpf.rs`, `window.rs`):** Normalized TAP GSO/TSO super-packets (`segs = (pkt_len + 1449) / 1450`, fixing `32,783 B` → wire-MTU `1,372 B`), attached AMD SVM `kvm:kvm_mmio` + `kvm:kvm_pio` tracepoints (`kvm_io_exit_ratio` jumped from `0.000` to `0.0372` on `benign-db` vs `0.0001` on `xmrig`), and extended `syn_pulses` retention to `90s`.
@@ -108,3 +109,11 @@
 - **Final Live Bare-Metal Verification (`fleet-cairn`):**
   - 31/31 `--release` workspace tests PASS, zero `clippy -- -D warnings`, static privacy + `file:///` + secret audits PASS.
   - 7/7 `shade-ctl verify` PASS (`53.5–77.8 µs/window` across 50 mixed vectors, live `Worker Agent Heartbeat`), `demo-sim-scanner` early-exit `t=4s` (`5,468` handshakes, `sinkhole_events` capped at `100` rows, `shade-sinkhole` `13.0 MB RSS / 0.1% CPU`), `demo-ai-agent-pwned` early-exit `t=7s` (exact `524,379 B`, `dns=1`, `0 B` L7, 1-click restored), `demo-sim-miner` early-exit `t=12s` (`host_miner=83.3%`), manual `llama.cpp` fork cleared (`host_miner=1.70%`), `live_virtax_quarantine_escape_test` PASS (`DNS=BLOCKED HTTPS=BLOCKED PROD=BLOCKED`), `0` leftover VMs/Points.
+
+### Phase 11 — Operator Web UI Redesign — Completed (2026-12-22)
+- **Design:** paper surfaces, night for the Cases view, orange only for abuse, bundled Instrument Sans and Commit Mono. `lucide-react` removed. `ui/src/App.tsx` split into `useShade.ts` (data and actions), `domain.ts` (tiers, wording, case log), `parts/` and `views/`.
+- **Added to Cases (spec 5.6):** top 3 trigger signals, original vs. baseline vs. copy, and an SVG drawing of the machine and its quarantined copy.
+- **Fixed:** failed operator actions now show the controller's error (they failed silently before), and privacy counters stay blank until the controller reports them (they showed `0` before).
+- **Controller:** `mime_for_path` serves `.woff2` as `font/woff2`. No API routes changed.
+- **Verified:** `cargo fmt --check`, `clippy` and 31/31 tests PASS; static privacy audit PASS; UI replayed from the recorded session at 1440 px and 390 px; keyboard, contrast, reduced-motion, sign-in and error checks PASS; real `shade-controller --mock-virtax` binary served the UI with live SSE. Not yet run against a live Virtax cluster.
+- **Caveats:** the verdict time in the case log is marked `~` because the API has no verdict timestamp.

@@ -15,7 +15,7 @@ Operating multi-tenant microVMs (AI coding agent sandboxes, CI runners, cloud wo
 3. **Zero False-Positive Blast Radius:** Auto-killing a customer's AI sandbox because `llama.cpp`, `cargo build`, `gcc`, or `zstd` pegged the CPU is unacceptable.
 
 **`shade` resolves all three using two Virtax-native properties:**
-1. **Zero-Inspection Host Physics + Calibrated Two-Head Fusion (`~44–62 µs` pure-Rust in `shade-core`):** `shade-agent` (single static binary with embedded multi-arch x86_64/ARM64 CO-RE eBPF ELF) attaches passive TCX `Order::First` hooks ahead of Virtax's `at_the_machine` tap filter (`TCX_NEXT`, 100% fail-open, lock-free `BPF_MAP_TYPE_PERCPU_HASH` + per-VM rate-limited `FLOW_SAMPLES` & `SYN_PULSES` ringbufs immune to cross-tenant eviction/saturation), KVM exit tracepoints (`kvm:kvm_exit` with x86_64 VMX/SVM + ARM64 fallback, `kvm:kvm_mmio`, `kvm:kvm_pio`), per-vCPU hardware PMU counters (with automatic `no_pmu` fallback), and non-memory `/proc` stats. A **Heterogeneous Dual-Net** (`OvR Physics-Monotonic LightGBM` + `ExtraTrees`, trained on 4 public datasets + Virtax live captures) fuses with a **Binary Specialist Host-Physics Head** (PMU + No-PMU `ExtraTrees`), a **Dual 6-dim Calibrated Meta-Stacker**, and a **No-PMU-Safe Isolation Forest** OOD detector plus per-`Point` sibling Welford drift — packaged as compact `.json.gz` models (`1.6 MB` total).
+1. **Zero-Inspection Host Physics + Calibrated Two-Head Fusion (`~44–62 µs` pure-Rust in `shade-core`):** `shade-agent` (single static binary with embedded multi-arch x86_64/ARM64 CO-RE eBPF ELF) attaches passive TCX `Order::First` hooks ahead of Virtax's `at_the_machine` tap filter (`TCX_NEXT`, 100% fail-open, lock-free `BPF_MAP_TYPE_PERCPU_HASH` + per-VM rate-limited `FLOW_SAMPLES` & `SYN_PULSES` ringbufs immune to cross-tenant eviction/saturation), KVM exit tracepoints (`kvm:kvm_exit` with x86_64 VMX/SVM + ARM64 fallback, `kvm:kvm_mmio`, `kvm:kvm_pio`), per-vCPU hardware PMU counters (with automatic `no_pmu` fallback), and non-memory `/proc` stats. A **Heterogeneous Dual-Net** (`OvR Physics-Monotonic LightGBM` + `ExtraTrees`, trained on 3 public datasets + Virtax live captures) fuses with a **Binary Specialist Host-Physics Head** (PMU + No-PMU `ExtraTrees`), a **Dual 6-dim Calibrated Meta-Stacker**, and a **No-PMU-Safe Isolation Forest** OOD detector plus per-`Point` sibling Welford drift — packaged as compact `.json.gz` models (`1.6 MB` total).
 2. **Sub-Second Live-Memory Shadow-Fork + Transparent Zero-Payload Detonation:** On `AMBER`/`RED` alerts or sibling drift, `shade` never guesses and never disrupts the tenant. It captures a live Virtax `Point`, boots an ephemeral clone into fail-closed **`shade-quarantine`** (`Allow(198.18.254.1/32) + Deny(0.0.0.0/0)`), transparently intercepts DNS/TCP via shadow-only eBPF DNAT (`shade_shadow_dnat_ingress`/`egress`, RFC 768 UDP zero-checksum safe) into bounded `shade-sinkhole` (cached `SHADOW_NAT` FD, `Semaphore` connection caps, 3s TCP DNS timeout, `0 B` L7 payload / `0` QNAMEs logged, zero double-counting), runs the trained `model_host` specialist (preventing `llama.cpp` false convictions), **early-exits in `4–15s`** on confirmed attacks, destroys the clone unconditionally, and applies **surgical, class-specific, reversible multi-NIC Virtax egress containment** while retaining the forensic `Point`.
 
 ---
@@ -97,7 +97,7 @@ All 6 tenant microVMs forked from a single shared Virtax `Point`, including our 
 
 ### 2. Calibrated Two-Head Fusion Accuracy (`v4c_31`, Frozen `.json.gz` Models)
 
-Trained on **114+ independent real-binary Virtax VM runs** (real `XMRig 6.22.2` 25%–100%, `Nmap 7.95` fast/med/stealth/horiz/vert, HTTP+TLS C2 with/without DGA, HTTP+TLS exfil vs. **11 hard negatives** including real `llama.cpp`, `cargo build --release`, `gcc -O2`, SQLite OLTP, `zstd`/`gzip`/`ffmpeg`, `benign-backup`, `benign-dev-poller`, `benign-pkg-sync`, `benign-web`, `benign-idle`, `benign-idle-os`) + **4 public datasets** (`DI-cryptominingdetection`, `CTU-13`, `CIC-IDS2017`, `UNSW-NB15`). Full reports in [ml/eval_report_v2_holdout.md](ml/eval_report_v2_holdout.md), [ml/eval_report.md](ml/eval_report.md), and [ml/ITERATION_LOG.md](ml/ITERATION_LOG.md).
+Trained on **96 independent real-binary Virtax VM runs (`2,130` windows)** (real `XMRig 6.22.2` 25%–100%, `Nmap 7.95` fast/med/stealth/horiz/vert, HTTP+TLS C2 with/without DGA, HTTP+TLS exfil vs. **11 hard negatives** including real `llama.cpp`, `cargo build --release`, `gcc -O2`, SQLite OLTP, `zstd`/`gzip`/`ffmpeg`, `benign-backup`, `benign-dev-poller`, `benign-pkg-sync`, `benign-web`, `benign-idle`, `benign-idle-os`) + **3 public datasets** (`DI-cryptominingdetection`, `CTU-13`, `CIC-IDS2017`). A fourth, `UNSW-NB15`, was left out of the final training set and is scored only as an unseen domain. Full reports in [ml/eval_report_v2_holdout.md](ml/eval_report_v2_holdout.md), [ml/eval_report.md](ml/eval_report.md), and [ml/ITERATION_LOG.md](ml/ITERATION_LOG.md).
 
 #### Primary Untouched One-Shot Holdout (`virtax_v2_holdout.csv` — 276 Unseen Windows, 15 Unseen VMs: 10 Hard Negatives + 5 Unseen Stealth/Hybrid Abuse)
 
@@ -167,7 +167,14 @@ source /tmp/shade-demo/demo.env
 ./target/release/shade-ctl verify
 bash demo/run-demo.sh --cleanup
 ```
-See [demo/VIDEO_SCRIPT.md](demo/VIDEO_SCRIPT.md) for the 2:30 walkthrough runbook.
+
+### 4. Build & Test From a Fresh Clone (No Virtax Cluster Needed)
+```bash
+(cd ui && npm ci && npm run build)         # Operator UI, embedded into shade-controller
+cargo build --workspace --release
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
 
 ---
 
