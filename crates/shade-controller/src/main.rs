@@ -123,11 +123,12 @@ async fn main() -> anyhow::Result<()> {
     };
 
     // Startup Orphan Sweeper: destroy any leftover shade.role=shadow VMs from previous crash/SIGKILL
-    ShadowGuardrails::sweep_orphans(virtax.as_ref(), &db).await;
+    let case_store: Arc<dyn shade_core::traits::CaseStore> = Arc::new(db.clone());
+    ShadowGuardrails::sweep_orphans(virtax.as_ref(), case_store.as_ref()).await;
 
     // Spawn independent 45s Hard TTL Watchdog
     let _watchdog =
-        ShadowGuardrails::spawn_ttl_watchdog(virtax.clone(), db.clone(), args.hard_ttl_sec);
+        ShadowGuardrails::spawn_ttl_watchdog(virtax.clone(), case_store.clone(), args.hard_ttl_sec);
 
     let classifier = Arc::new(Mutex::new(TwoHeadClassifier::load_from_dir(
         &args.models_dir,
@@ -145,7 +146,7 @@ async fn main() -> anyhow::Result<()> {
     let tx_for_cases = stream_tx.clone();
     let orchestrator = ShadowOrchestrator::new(
         virtax.clone(),
-        db.clone(),
+        case_store,
         guardrails,
         classifier.clone(),
         args.sinkhole_cidr.clone(),

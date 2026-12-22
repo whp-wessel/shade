@@ -25,6 +25,7 @@ struct MockState {
     pub destroyed_machines: Vec<String>,
     pub deleted_points: Vec<String>,
     pub egress_changes: Vec<(String, String, EgressPolicy)>,
+    pub fail_egress_nets: std::collections::HashSet<String>,
 }
 
 /// Deterministic in-memory mock implementation of `VirtaxClient` for unit & integration tests.
@@ -68,6 +69,11 @@ impl MockVirtaxClient {
         if let Some(m) = s.machines.get_mut(id) {
             m.nets.push(nic);
         }
+    }
+
+    pub fn fail_egress_for_net(&self, net_name: &str) {
+        let mut s = self.state.lock().expect("mock lock poisoned");
+        s.fail_egress_nets.insert(net_name.to_string());
     }
 
     pub fn active_shadow_count(&self) -> usize {
@@ -203,6 +209,11 @@ impl VirtaxClient for MockVirtaxClient {
         policy: EgressPolicy,
     ) -> Result<MachineInfo> {
         let mut s = self.state.lock().expect("mock lock poisoned");
+        if s.fail_egress_nets.contains(net_name) {
+            return Err(ShadeError::Virtax(format!(
+                "injected Virtax API failure on {machine_id}:{net_name}"
+            )));
+        }
         let machine = s
             .machines
             .get_mut(machine_id)

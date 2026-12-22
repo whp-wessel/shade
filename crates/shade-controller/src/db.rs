@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -9,6 +10,7 @@ use shade_common::{
     AlertRecord, AuditEntry, EgressPolicy, EgressSnapshot, PolicyMode, Result, ShadeError,
     ShadowCase, SinkholeEvent,
 };
+use shade_core::traits::CaseStore;
 
 /// Embedded SQLite WAL persistence for `shade-controller` (zero external DB dependencies).
 /// Uses non-poisoning `parking_lot::Mutex` and `tokio::task::spawn_blocking` async wrappers
@@ -162,12 +164,14 @@ impl ShadeDb {
             .await
     }
 
-    pub fn load_policies(&self) -> Result<(PolicyMode, BTreeMap<String, PolicyMode>)> {
+    /// Load persisted policies. Returns `None` for the global mode if no `"global"` row exists yet,
+    /// so an operator's persisted `ShadowVerify` policy is never overwritten by CLI defaults on restart.
+    pub fn load_policies(&self) -> Result<(Option<PolicyMode>, BTreeMap<String, PolicyMode>)> {
         let conn = self.conn.lock();
         let mut stmt = conn
             .prepare("SELECT scope, mode FROM policy_state")
             .map_err(|e| ShadeError::Storage(e.to_string()))?;
-        let mut global = PolicyMode::ShadowVerify;
+        let mut global: Option<PolicyMode> = None;
         let mut scoped = BTreeMap::new();
         let rows = stmt
             .query_map([], |row| {
@@ -178,7 +182,7 @@ impl ShadeDb {
             let (scope, mode_str) = row.map_err(|e| ShadeError::Storage(e.to_string()))?;
             if let Ok(mode) = mode_str.parse::<PolicyMode>() {
                 if scope == "global" {
-                    global = mode;
+                    global = Some(mode);
                 } else {
                     scoped.insert(scope, mode);
                 }
@@ -305,21 +309,68 @@ impl ShadeDb {
         self.run_blocking(move |db| db.list_cases(limit)).await
     }
 
-    pub fn insert_sinkhole_event(&self, ev: &SinkholeEvent) -> Result<()> {
+    /// Insert a batch of `SinkholeEvent`s inside a single SQLite transaction (never autocommit per row).
+    pub fn insert_sinkhole_events_batch(&self, events: &[SinkholeEvent]) -> Result<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn
+            .transaction()
+            .map_err(|e| ShadeError::Storage(format!("begin sinkhole batch tx: {e}")))?;
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO sinkhole_events (shadow_machine_id, shadow_ip, timestamp, payload_json)
+                     VALUES (?1, ?2, ?3, ?4)",
+                )
+                .map_err(|e| ShadeError::Storage(e.to_string()))?;
+            for ev in events {
+                let json =
+                    serde_json::to_string(ev).map_err(|e| ShadeError::Storage(e.to_string()))?;
+                stmt.execute(params![
+                    ev.shadow_machine_id,
+                    ev.shadow_ip,
+                    ev.timestamp.to_rfc3339(),
+                    json,
+                ])
+                .map_err(|e| ShadeError::Storage(e.to_string()))?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| ShadeError::Storage(format!("commit sinkhole batch tx: {e}")))?;
+        Ok(())
+    }
+
+    pub async fn insert_sinkhole_events_batch_async(
+        &self,
+        events: Vec<SinkholeEvent>,
+    ) -> Result<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        self.run_blocking(move |db| db.insert_sinkhole_events_batch(&events))
+            .await
+    }
+
+    /// Delete a specific NIC snapshot row (used to roll back on partial multi-NIC Virtax error).
+    pub fn delete_egress_snapshot(&self, machine_id: &str, net_name: &str) -> Result<()> {
         let conn = self.conn.lock();
-        let json = serde_json::to_string(ev).map_err(|e| ShadeError::Storage(e.to_string()))?;
         conn.execute(
-            "INSERT INTO sinkhole_events (shadow_machine_id, shadow_ip, timestamp, payload_json)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![
-                ev.shadow_machine_id,
-                ev.shadow_ip,
-                ev.timestamp.to_rfc3339(),
-                json,
-            ],
+            "DELETE FROM egress_snapshots_v2 WHERE machine_id = ?1 AND net_name = ?2",
+            params![machine_id, net_name],
         )
         .map_err(|e| ShadeError::Storage(e.to_string()))?;
         Ok(())
+    }
+
+    pub async fn delete_egress_snapshot_async(
+        &self,
+        machine_id: String,
+        net_name: String,
+    ) -> Result<()> {
+        self.run_blocking(move |db| db.delete_egress_snapshot(&machine_id, &net_name))
+            .await
     }
 
     pub fn save_egress_snapshot(&self, snap: &EgressSnapshot) -> Result<()> {
@@ -523,6 +574,25 @@ impl ShadeDb {
     }
 }
 
+#[async_trait]
+impl CaseStore for ShadeDb {
+    async fn upsert_case(&self, case: ShadowCase) -> Result<()> {
+        self.upsert_case_async(case).await
+    }
+
+    async fn get_case(&self, case_id: &str) -> Result<Option<ShadowCase>> {
+        self.get_case_async(case_id.to_string()).await
+    }
+
+    async fn insert_audit(&self, entry: AuditEntry) -> Result<()> {
+        self.insert_audit_async(entry).await
+    }
+
+    async fn insert_sinkhole_events_batch(&self, events: Vec<SinkholeEvent>) -> Result<()> {
+        self.insert_sinkhole_events_batch_async(events).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -530,11 +600,12 @@ mod tests {
     #[test]
     fn sqlite_wal_multi_nic_snapshot_and_policy_roundtrip() {
         let db = ShadeDb::open_in_memory().expect("open db");
+        assert_eq!(db.load_policies().unwrap().0, None);
         db.set_policy("global", PolicyMode::AutoContain).unwrap();
         db.set_policy("tier=enterprise", PolicyMode::Observe)
             .unwrap();
         let (global, scoped) = db.load_policies().unwrap();
-        assert_eq!(global, PolicyMode::AutoContain);
+        assert_eq!(global, Some(PolicyMode::AutoContain));
         assert_eq!(scoped.get("tier=enterprise"), Some(&PolicyMode::Observe));
 
         for net in ["eth0", "eth1"] {

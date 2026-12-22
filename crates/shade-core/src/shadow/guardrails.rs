@@ -8,8 +8,7 @@ use shade_common::{AuditEntry, Result, ShadeError};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
-use crate::db::ShadeDb;
-use crate::virtax::VirtaxClient;
+use crate::traits::{CaseStore, VirtaxControlPlane};
 
 #[derive(Debug, Clone)]
 pub struct GuardrailConfig {
@@ -190,7 +189,7 @@ impl ShadowGuardrails {
     }
 
     /// Startup Orphan Sweeper: unconditionally destroys any leftover `shade.role=shadow` machines.
-    pub async fn sweep_orphans(virtax: &dyn VirtaxClient, db: &ShadeDb) -> usize {
+    pub async fn sweep_orphans(virtax: &dyn VirtaxControlPlane, store: &dyn CaseStore) -> usize {
         let Ok(machines) = virtax.list_machines().await else {
             tracing::warn!("orphan sweeper failed to list Virtax machines");
             return 0;
@@ -209,8 +208,8 @@ impl ShadowGuardrails {
                 tracing::error!(shadow_machine_id = %m.id, error = %err, "failed to destroy orphan shadow clone");
             } else {
                 swept += 1;
-                let _ = db
-                    .insert_audit_async(AuditEntry {
+                let _ = store
+                    .insert_audit(AuditEntry {
                         id: Uuid::new_v4().to_string(),
                         timestamp: Utc::now(),
                         actor: "shade-orphan-sweeper".into(),
@@ -230,8 +229,8 @@ impl ShadowGuardrails {
 
     /// Independent 45s Hard TTL Watchdog: destroys any `shade.role=shadow` VM older than `hard_ttl_sec`.
     pub fn spawn_ttl_watchdog(
-        virtax: Arc<dyn VirtaxClient>,
-        db: ShadeDb,
+        virtax: Arc<dyn VirtaxControlPlane>,
+        store: Arc<dyn CaseStore>,
         hard_ttl_sec: u64,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
@@ -258,8 +257,8 @@ impl ShadowGuardrails {
                             "hard TTL watchdog destroying overdue shadow clone!"
                         );
                         if virtax.destroy_machine_and_disks(&m.id).await.is_ok() {
-                            let _ = db
-                                .insert_audit_async(AuditEntry {
+                            let _ = store
+                                .insert_audit(AuditEntry {
                                     id: Uuid::new_v4().to_string(),
                                     timestamp: Utc::now(),
                                     actor: "shade-ttl-watchdog".into(),

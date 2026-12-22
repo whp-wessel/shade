@@ -4,14 +4,18 @@ mod tarpit;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
 use shade_common::{SinkholeEvent, SinkholeIngestBatch};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tracing_subscriber::EnvFilter;
 
 use crate::nat::ShadowNatLookup;
+
+const MAX_CONCURRENT_TARPIT_CONNS: usize = 512;
+const MAX_CONCURRENT_TCP_DNS_CONNS: usize = 128;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -86,6 +90,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let args = Args::parse();
+    raise_nofile_limit(65_536);
     if args.setup_veth
         && let IpAddr::V4(v4) = args.bind_ip
         && !v4.is_loopback()
@@ -97,6 +102,8 @@ async fn main() -> anyhow::Result<()> {
 
     let (tx, mut rx) = mpsc::channel::<SinkholeEvent>(8192);
     let nat = ShadowNatLookup::new(args.nat_map_pin.clone());
+    let tarpit_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TARPIT_CONNS));
+    let tcp_dns_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TCP_DNS_CONNS));
 
     // Spawn DNS UDP & TCP sinkhole responders
     let dns_addr = SocketAddr::new(args.bind_ip, args.dns_port);
@@ -113,9 +120,10 @@ async fn main() -> anyhow::Result<()> {
     {
         let tx_t = tx.clone();
         let nat_t = nat.clone();
+        let sem_t = tcp_dns_sem.clone();
         let ip = args.synthetic_ip;
         tokio::spawn(async move {
-            if let Err(err) = dns::run_tcp_dns_sinkhole(dns_addr, ip, nat_t, tx_t).await {
+            if let Err(err) = dns::run_tcp_dns_sinkhole(dns_addr, ip, sem_t, nat_t, tx_t).await {
                 tracing::warn!(error = %err, addr = %dns_addr, "TCP DNS sinkhole exited");
             }
         });
@@ -125,11 +133,14 @@ async fn main() -> anyhow::Result<()> {
     {
         let tx_c = tx.clone();
         let nat_c = nat.clone();
+        let sem_c = tarpit_sem.clone();
         let bind_ip = args.bind_ip;
         let port = args.tarpit_catchall_port;
         let hold = args.tarpit_hold_sec;
         tokio::spawn(async move {
-            if let Err(err) = tarpit::run_tcp_tarpit_port(bind_ip, port, hold, nat_c, tx_c).await {
+            if let Err(err) =
+                tarpit::run_tcp_tarpit_port(bind_ip, port, hold, sem_c, nat_c, tx_c).await
+            {
                 tracing::warn!(error = %err, port, "catch-all TCP tarpit listener exited");
             }
         });
@@ -145,10 +156,13 @@ async fn main() -> anyhow::Result<()> {
         }
         let tx_p = tx.clone();
         let nat_p = nat.clone();
+        let sem_p = tarpit_sem.clone();
         let bind_ip = args.bind_ip;
         let hold = args.tarpit_hold_sec;
         tokio::spawn(async move {
-            if let Err(err) = tarpit::run_tcp_tarpit_port(bind_ip, port, hold, nat_p, tx_p).await {
+            if let Err(err) =
+                tarpit::run_tcp_tarpit_port(bind_ip, port, hold, sem_p, nat_p, tx_p).await
+            {
                 tracing::warn!(error = %err, port, "TCP tarpit listener exited");
             }
         });
@@ -196,6 +210,10 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Idempotently creates the isolated host sinkhole veth pair (`shade-sk0` <-> `shade-sk1`)
+/// with `arp off` and assigns `<bind_ip>/32` on `shade-sk1`. Return traffic to shadow clones
+/// follows Virtax's per-VM `/32` routes directly to the shadow TAP, where `shade_shadow_dnat_egress`
+/// performs reverse-NAT.
 fn ensure_sinkhole_veth(bind_ip: Ipv4Addr) -> anyhow::Result<()> {
     let ip_cidr = format!("{bind_ip}/32");
     if !Path::new("/sys/class/net/shade-sk0").exists() {
@@ -213,9 +231,34 @@ fn ensure_sinkhole_veth(bind_ip: Ipv4Addr) -> anyhow::Result<()> {
     run_ip(&["link", "set", "shade-sk0", "arp", "off", "up"])?;
     run_ip(&["link", "set", "shade-sk1", "arp", "off", "up"])?;
     let _ = run_ip(&["addr", "replace", &ip_cidr, "dev", "shade-sk1"]);
-    run_ip(&["route", "replace", "10.70.254.0/24", "dev", "shade-sk1"])?;
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+fn raise_nofile_limit(target: u64) {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) == 0 && lim.rlim_cur < target {
+            let new_max = lim.rlim_max.max(target);
+            let req = libc::rlimit {
+                rlim_cur: target.min(new_max),
+                rlim_max: new_max,
+            };
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &req) == 0 {
+                tracing::info!(
+                    rlim_cur = req.rlim_cur,
+                    "raised shade-sinkhole RLIMIT_NOFILE"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn raise_nofile_limit(_target: u64) {}
 
 fn run_ip(args: &[&str]) -> anyhow::Result<()> {
     let status = std::process::Command::new("ip").args(args).status()?;

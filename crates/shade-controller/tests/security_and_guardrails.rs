@@ -44,7 +44,7 @@ async fn resource_guardrails_and_crash_orphan_sweeper() {
     ));
     let orch = ShadowOrchestrator::new(
         mock.clone(),
-        db.clone(),
+        Arc::new(db.clone()),
         guard.clone(),
         clf,
         None,
@@ -118,6 +118,95 @@ async fn resource_guardrails_and_crash_orphan_sweeper() {
         mock.active_shadow_count(),
         0,
         "startup sweeper must leave zero shadow VMs"
+    );
+}
+
+#[tokio::test]
+async fn full_shadow_fork_lifecycle_confirms_scanner_early_and_destroys_clone() {
+    use chrono::Utc;
+    use shade_common::{
+        ShadowPhase, ShadowVerdict, SinkholeEvent, SinkholeEventKind, SinkholeEventSource,
+    };
+
+    let mock = Arc::new(MockVirtaxClient::new());
+    mock.seed_production_vm("mch_prod_1", "sim-scanner", "10.64.0.10", Some("pnt_base"));
+    let db = ShadeDb::open_in_memory().unwrap();
+    let guard = ShadowGuardrails::new(GuardrailConfig {
+        observe_duration_sec: 12,
+        ..Default::default()
+    });
+    let clf = Arc::new(parking_lot::Mutex::new(
+        shade_controller::classifier::TwoHeadClassifier::load_from_dir(std::path::Path::new(
+            "/nonexistent",
+        ))
+        .unwrap(),
+    ));
+    let orch = ShadowOrchestrator::new(
+        mock.clone(),
+        Arc::new(db.clone()),
+        guard,
+        clf,
+        None,
+        Arc::new(|_| {}),
+    );
+
+    let done_tx = Arc::new(tokio::sync::Notify::new());
+    let done_rx = done_tx.clone();
+    let orch_feed = orch.clone();
+    let mock_feed = mock.clone();
+
+    let case_id = orch
+        .spawn_verification(
+            "mch_prod_1".into(),
+            "sim-scanner".into(),
+            "worker-0".into(),
+            ThreatClass::NetScanner,
+            0.94,
+            "scanner test".into(),
+            vec![],
+            false,
+            move |_final_case| async move {
+                done_tx.notify_one();
+            },
+        )
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let shadows: Vec<String> = mock_feed
+        .list_machines()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.is_shadow_clone())
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(shadows.len(), 1);
+    let batch: Vec<SinkholeEvent> = (1000..1045u16)
+        .map(|port| SinkholeEvent {
+            timestamp: Utc::now(),
+            shadow_machine_id: Some(shadows[0].clone()),
+            shadow_ip: "10.70.254.10".into(),
+            kind: SinkholeEventKind::TcpSyn,
+            dst_port: port,
+            dst_ip_hash: port as u64,
+            handshake_completed: false,
+            bytes_count: 60,
+            rcode: None,
+            source: SinkholeEventSource::PreEgressTcx,
+        })
+        .collect();
+    orch_feed.record_sinkhole_events_batch(&batch);
+
+    done_rx.notified().await;
+    let saved = db.get_case(&case_id).unwrap().unwrap();
+    assert_eq!(saved.phase, ShadowPhase::Completed);
+    assert_eq!(saved.verdict, ShadowVerdict::ConfirmedAbuse);
+    assert_eq!(saved.early_exit_sec, Some(4));
+    assert!(saved.forensic_point_retained);
+    assert_eq!(
+        mock.active_shadow_count(),
+        0,
+        "shadow clone must be destroyed"
     );
 }
 

@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use shade_common::{ShadowVerdict, ThreatClass};
+use shade_common::{
+    ShadowVerdict, SinkholeEvent, SinkholeEventKind, SinkholeEventSource, ThreatClass,
+};
 
 /// Live telemetry collected during a shadow clone's isolated quarantine observation window.
 #[derive(Debug, Clone, Default)]
@@ -19,13 +21,67 @@ pub struct ShadowTelemetrySample {
     pub max_window_syn_ack_ratio: f64,
     pub max_window_egress_bps: f64,
     pub dns_queries: u64,
+    pub tcx_dns_queries: u64,
+    pub sinkhole_dns_queries: u64,
     pub tcp_syns: u64,
     /// Real 3-way TCP handshakes completed into transparent `shade-sinkhole`.
     pub tcp_handshakes: u64,
     pub unique_ports: HashSet<u16>,
     pub unique_dst_hashes: HashSet<u64>,
     pub bytes_attempted: u64,
+    pub tcx_bytes_attempted: u64,
+    pub sinkhole_bytes_attempted: u64,
     pub connection_timestamps_ms: Vec<i64>,
+    /// Bounded count of raw events persisted to SQLite for this shadow clone.
+    pub persisted_event_rows: usize,
+}
+
+impl ShadowTelemetrySample {
+    /// Record a `SinkholeEvent` while preventing double-counting between pre-egress TCX
+    /// (`PreEgressTcx`) and transparent `shade-sinkhole` (`TransparentSinkhole`).
+    pub fn record_event(&mut self, ev: &SinkholeEvent) {
+        match ev.kind {
+            SinkholeEventKind::DnsQuery => {
+                match ev.source {
+                    SinkholeEventSource::TransparentSinkhole => self.sinkhole_dns_queries += 1,
+                    SinkholeEventSource::PreEgressTcx => self.tcx_dns_queries += 1,
+                }
+                self.dns_queries = self.sinkhole_dns_queries.max(self.tcx_dns_queries);
+            }
+            SinkholeEventKind::TcpSyn => {
+                self.tcp_syns += 1;
+                self.unique_ports.insert(ev.dst_port);
+                if ev.dst_ip_hash != 0 {
+                    self.unique_dst_hashes.insert(ev.dst_ip_hash);
+                }
+                self.connection_timestamps_ms
+                    .push(ev.timestamp.timestamp_millis());
+            }
+            SinkholeEventKind::TcpHandshake => {
+                self.tcp_handshakes += 1;
+                self.unique_ports.insert(ev.dst_port);
+                if ev.dst_ip_hash != 0 {
+                    self.unique_dst_hashes.insert(ev.dst_ip_hash);
+                }
+                self.connection_timestamps_ms
+                    .push(ev.timestamp.timestamp_millis());
+            }
+            SinkholeEventKind::TcpDataAttempt | SinkholeEventKind::UdpAttempt => {
+                match ev.source {
+                    SinkholeEventSource::TransparentSinkhole => {
+                        self.sinkhole_bytes_attempted =
+                            self.sinkhole_bytes_attempted.saturating_add(ev.bytes_count);
+                    }
+                    SinkholeEventSource::PreEgressTcx => {
+                        self.tcx_bytes_attempted =
+                            self.tcx_bytes_attempted.saturating_add(ev.bytes_count);
+                    }
+                }
+                self.bytes_attempted = self.sinkhole_bytes_attempted.max(self.tcx_bytes_attempted);
+                self.unique_ports.insert(ev.dst_port);
+            }
+        }
+    }
 }
 
 fn mean_or(xs: &[f64], default: f64) -> f64 {
@@ -355,6 +411,49 @@ mod tests {
                 .unwrap()
                 .0,
             ShadowVerdict::ConfirmedAbuse
+        );
+    }
+
+    #[test]
+    fn mixed_tcx_and_transparent_sinkhole_events_never_double_count() {
+        let mut s = ShadowTelemetrySample::default();
+        let now = chrono::Utc::now();
+        for src in [
+            SinkholeEventSource::PreEgressTcx,
+            SinkholeEventSource::TransparentSinkhole,
+        ] {
+            s.record_event(&SinkholeEvent {
+                timestamp: now,
+                shadow_machine_id: Some("mch_sh".into()),
+                shadow_ip: "10.70.254.0".into(),
+                kind: SinkholeEventKind::DnsQuery,
+                dst_port: 53,
+                dst_ip_hash: 1,
+                handshake_completed: src == SinkholeEventSource::TransparentSinkhole,
+                bytes_count: 42,
+                rcode: Some(0),
+                source: src,
+            });
+            s.record_event(&SinkholeEvent {
+                timestamp: now,
+                shadow_machine_id: Some("mch_sh".into()),
+                shadow_ip: "10.70.254.0".into(),
+                kind: SinkholeEventKind::TcpDataAttempt,
+                dst_port: 9000,
+                dst_ip_hash: 2,
+                handshake_completed: src == SinkholeEventSource::TransparentSinkhole,
+                bytes_count: 100_000,
+                rcode: None,
+                source: src,
+            });
+        }
+        assert_eq!(
+            s.dns_queries, 1,
+            "DNS must not double-count across TCX + sinkhole"
+        );
+        assert_eq!(
+            s.bytes_attempted, 100_000,
+            "bytes_attempted must not double-count across TCX + sinkhole"
         );
     }
 }

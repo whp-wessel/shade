@@ -127,12 +127,27 @@ impl ContainmentEngine {
             };
 
             // 1. Persist prior rules BEFORE mutating Virtax!
+            let had_prior_snapshot = existing_by_net.get(&net.name).cloned();
             self.db.save_egress_snapshot_async(snapshot.clone()).await?;
 
-            // 2. Apply surgical egress tightening via Virtax API on EVERY NIC
-            self.virtax
+            // 2. Apply surgical egress tightening via Virtax API on EVERY NIC.
+            // If Virtax rejects this NIC, roll back its SQLite snapshot so we never claim
+            // an un-updated NIC is contained!
+            if let Err(err) = self
+                .virtax
                 .set_machine_egress(machine_id, &net.name, contained_policy.clone())
-                .await?;
+                .await
+            {
+                if let Some(prev_snap) = had_prior_snapshot {
+                    let _ = self.db.save_egress_snapshot_async(prev_snap).await;
+                } else {
+                    let _ = self
+                        .db
+                        .delete_egress_snapshot_async(machine_id.to_string(), net.name.clone())
+                        .await;
+                }
+                return Err(err);
+            }
 
             snapshots.push(snapshot);
         }
@@ -286,5 +301,46 @@ mod tests {
         for net in &vm_after.nets {
             assert_eq!(net.egress, EgressPolicy::Everything);
         }
+    }
+
+    #[tokio::test]
+    async fn partial_multi_nic_failure_rolls_back_failed_nic_snapshot() {
+        let mock = Arc::new(MockVirtaxClient::new());
+        mock.seed_production_vm("mch_part", "tenant-partial", "10.64.0.9", None);
+        mock.add_nic_to_vm(
+            "mch_part",
+            NetAttachment {
+                name: "eth1".into(),
+                network_id: "net_internal".into(),
+                address: "10.64.1.9".into(),
+                egress: EgressPolicy::Everything,
+            },
+        );
+        mock.fail_egress_for_net("eth1");
+
+        let db = ShadeDb::open_in_memory().unwrap();
+        let eng = ContainmentEngine::new(
+            mock.clone(),
+            db.clone(),
+            ContainmentProfileConfig::default(),
+            None,
+        );
+        let res = eng
+            .contain_machine(
+                "mch_part",
+                "operator",
+                "test partial failure",
+                ThreatClass::NetScanner,
+                None,
+                None,
+                None,
+            )
+            .await;
+        assert!(res.is_err(), "eth1 error must propagate");
+
+        // eth0 succeeded and stays snapshotted; eth1 failed and MUST NOT remain in SQLite
+        let snaps = db.get_active_egress_snapshots("mch_part").unwrap();
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].net_name, "eth0");
     }
 }

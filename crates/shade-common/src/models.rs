@@ -279,6 +279,16 @@ pub struct ShadowCase {
     pub trigger_attributions: Vec<FeatureAttribution>,
 }
 
+/// Origin of a `SinkholeEvent` so `ShadowTelemetrySample` never double-counts packets
+/// observed by both pre-egress TCX and transparent `shade-sinkhole`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SinkholeEventSource {
+    #[default]
+    TransparentSinkhole,
+    PreEgressTcx,
+}
+
 /// Event emitted by `shade-sinkhole` or pre-egress shadow TCX observation (zero L7 payloads).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SinkholeEvent {
@@ -291,6 +301,8 @@ pub struct SinkholeEvent {
     pub handshake_completed: bool,
     pub bytes_count: u64,
     pub rcode: Option<u8>,
+    #[serde(default)]
+    pub source: SinkholeEventSource,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

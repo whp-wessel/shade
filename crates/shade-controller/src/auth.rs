@@ -61,8 +61,12 @@ fn extract_token(req: &Request) -> Option<String> {
     {
         return Some(tok.trim().to_string());
     }
-    // Support `?token=<key>` strictly for browser EventSource SSE connections
-    if let Some(query) = req.uri().query() {
+    // Support `?token=<key>` STRICTLY for browser EventSource SSE connections (`/api/v1/stream`)
+    // where custom Authorization headers are unsupported. Never accept query tokens on API/mutation
+    // endpoints to prevent leakage into proxy access logs or browser history.
+    if req.uri().path() == "/api/v1/stream"
+        && let Some(query) = req.uri().query()
+    {
         for pair in query.split('&') {
             if let Some(val) = pair.strip_prefix("token=") {
                 return Some(val.to_string());

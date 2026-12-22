@@ -83,18 +83,115 @@ async fn get_status(State(state): State<AppState>) -> impl IntoResponse {
     Json(state.cluster_status())
 }
 
+fn build_diverse_benchmark_vectors() -> Vec<FeatureVector> {
+    // 5 realistic non-zero profiles (benign AI, benign web, xmrig miner, nmap scanner, c2/exfil)
+    // repeated 10x = 50 mixed vectors traversing full non-trivial decision-tree paths.
+    let templates = [
+        FeatureVector {
+            cpu_util_mean_10s: 0.88,
+            cpu_util_stddev_10s: 0.04,
+            cpu_util_mean_60s: 0.85,
+            cpu_sustained_high_sec: 30.0,
+            kvm_exit_rate: 2100.0,
+            kvm_hlt_ratio: 0.025,
+            kvm_io_exit_ratio: 0.002,
+            pmu_ipc: 2.45,
+            pmu_llc_miss_ratio: 0.048,
+            pmu_branch_miss_ratio: 0.007,
+            net_egress_bps: 1200.0,
+            net_ingress_bps: 8500.0,
+            ..Default::default()
+        },
+        FeatureVector {
+            cpu_util_mean_10s: 0.96,
+            cpu_util_stddev_10s: 0.01,
+            cpu_util_mean_60s: 0.95,
+            cpu_sustained_high_sec: 60.0,
+            kvm_exit_rate: 1850.0,
+            kvm_hlt_ratio: 0.001,
+            kvm_io_exit_ratio: 0.0001,
+            pmu_ipc: 0.80,
+            pmu_llc_miss_ratio: 0.195,
+            pmu_branch_miss_ratio: 0.031,
+            net_egress_bps: 220.0,
+            net_ingress_bps: 180.0,
+            net_long_lived_low_bw_flows: 1.0,
+            ..Default::default()
+        },
+        FeatureVector {
+            cpu_util_mean_10s: 0.14,
+            cpu_util_stddev_10s: 0.05,
+            cpu_util_mean_60s: 0.12,
+            kvm_exit_rate: 6200.0,
+            kvm_hlt_ratio: 0.32,
+            pmu_ipc: 1.05,
+            pmu_llc_miss_ratio: 0.12,
+            net_egress_bps: 92_000.0,
+            net_ingress_bps: 4200.0,
+            net_egress_ingress_ratio: 21.9,
+            net_pps_egress: 1450.0,
+            net_unique_dst_ips_10s: 16.0,
+            net_unique_dst_ports_10s: 420.0,
+            net_syn_ack_ratio: 120.0,
+            net_rst_ratio: 0.18,
+            net_pkt_size_mean_egress: 66.0,
+            net_pkt_size_stddev_egress: 4.0,
+            ..Default::default()
+        },
+        FeatureVector {
+            cpu_util_mean_10s: 0.02,
+            kvm_exit_rate: 900.0,
+            kvm_hlt_ratio: 0.30,
+            pmu_ipc: 0.22,
+            pmu_llc_miss_ratio: 0.45,
+            net_egress_bps: 420.0,
+            net_ingress_bps: 310.0,
+            net_egress_ingress_ratio: 1.35,
+            net_pps_egress: 2.8,
+            net_unique_dst_ips_10s: 2.0,
+            net_unique_dst_ports_10s: 2.0,
+            net_syn_ack_ratio: 1.0,
+            net_pkt_size_mean_egress: 150.0,
+            net_iat_cv_60s: 0.08,
+            net_dns_nxdomain_ratio: 0.65,
+            ..Default::default()
+        },
+        FeatureVector {
+            cpu_util_mean_10s: 0.08,
+            kvm_exit_rate: 3100.0,
+            kvm_hlt_ratio: 0.40,
+            pmu_ipc: 0.55,
+            pmu_llc_miss_ratio: 0.34,
+            net_egress_bps: 1_850_000.0,
+            net_ingress_bps: 32_000.0,
+            net_egress_ingress_ratio: 57.8,
+            net_pps_egress: 1320.0,
+            net_unique_dst_ips_10s: 1.0,
+            net_unique_dst_ports_10s: 1.0,
+            net_pkt_size_mean_egress: 1410.0,
+            net_pkt_size_stddev_egress: 92.0,
+            ..Default::default()
+        },
+    ];
+    let mut out = Vec::with_capacity(50);
+    for i in 0..50 {
+        out.push(templates[i % templates.len()].clone());
+    }
+    out
+}
+
 async fn run_verify(State(state): State<AppState>) -> impl IntoResponse {
     let status = state.cluster_status();
+    let bench_vecs = build_diverse_benchmark_vectors();
     let (schema, loaded_count, latency_us) = {
         let clf = state.classifier.lock();
         let schema = clf.feature_schema().unwrap_or("legacy_28").to_string();
         let loaded = clf.models_loaded_count();
-        let sample = FeatureVector::default();
         let t0 = Instant::now();
-        for _ in 0..50 {
-            let _ = clf.predict_stateless(true, &sample);
+        for fv in &bench_vecs {
+            let _ = clf.predict_stateless(true, fv);
         }
-        let lat = t0.elapsed().as_secs_f64() * 1e6 / 50.0;
+        let lat = t0.elapsed().as_secs_f64() * 1e6 / bench_vecs.len() as f64;
         (schema, loaded, lat)
     };
 
@@ -107,6 +204,36 @@ async fn run_verify(State(state): State<AppState>) -> impl IntoResponse {
         && status.privacy.l7_payload_bytes_read == 0
         && status.privacy.in_guest_exec_calls == 0;
 
+    let now = Utc::now();
+    let heartbeats = state.worker_heartbeats();
+    let fresh_workers: Vec<(String, i64, usize)> = heartbeats
+        .iter()
+        .filter_map(|(w, hb)| {
+            let age = (now - hb.last_seen).num_seconds().max(0);
+            (age <= 15).then(|| (w.clone(), age, hb.tracked_vms))
+        })
+        .collect();
+    let agent_alive = !fresh_workers.is_empty();
+    let agent_detail = if agent_alive {
+        let total_vms: usize = fresh_workers.iter().map(|(_, _, v)| *v).sum();
+        let min_age = fresh_workers.iter().map(|(_, a, _)| *a).min().unwrap_or(0);
+        format!(
+            "{} active worker(s), last heartbeat {}s ago, {} attached VM(s)",
+            fresh_workers.len(),
+            min_age,
+            total_vms
+        )
+    } else if heartbeats.is_empty() {
+        "no shade-agent heartbeat received yet (waiting for first 5s ingest batch)".into()
+    } else {
+        let oldest = heartbeats
+            .values()
+            .map(|hb| (now - hb.last_seen).num_seconds().max(0))
+            .min()
+            .unwrap_or(999);
+        format!("STALE: last shade-agent heartbeat was {oldest}s ago (> 15s)")
+    };
+
     let checks = vec![
         VerifyCheck {
             name: "Zero-Inspection Privacy Invariant".into(),
@@ -117,11 +244,16 @@ async fn run_verify(State(state): State<AppState>) -> impl IntoResponse {
             ),
         },
         VerifyCheck {
-            name: "Pure-Rust ML Engine & Latency".into(),
+            name: "Pure-Rust ML Engine & Latency (50 Mixed Vectors)".into(),
             passed: loaded_count >= 5 && latency_us < 1000.0,
             detail: format!(
                 "schema={schema}, {loaded_count}/6 artifacts loaded, mean={latency_us:.1} µs/window"
             ),
+        },
+        VerifyCheck {
+            name: "Worker Agent Heartbeat".into(),
+            passed: agent_alive,
+            detail: agent_detail,
         },
         VerifyCheck {
             name: "Quarantine Fail-Closed Isolation Policy".into(),
@@ -135,7 +267,7 @@ async fn run_verify(State(state): State<AppState>) -> impl IntoResponse {
             name: "Controller API Authentication".into(),
             passed: state.auth_enabled,
             detail: if state.auth_enabled {
-                "Constant-time Bearer token auth active (SHADE_API_KEY / SHADE_INGEST_KEY)".into()
+                "Constant-time Bearer token auth active (SHADE_API_KEY / SHADE_INGEST_KEY; ?token= SSE-only)".into()
             } else {
                 "WARNING: running without SHADE_API_KEY (loopback dev mode only)".into()
             },
@@ -436,7 +568,7 @@ mod tests {
         let guard = ShadowGuardrails::new(GuardrailConfig::default());
         let orch = ShadowOrchestrator::new(
             mock.clone(),
-            db.clone(),
+            Arc::new(db.clone()),
             guard,
             clf.clone(),
             None,
@@ -506,7 +638,33 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
 
-        // 4. Ingest endpoint rejects op-secret, accepts ingest-secret
+        // 4. Query-string `?token=` MUST be rejected on normal API/mutation endpoints
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/status?token=op-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // ...but accepted STRICTLY on `/api/v1/stream` for browser EventSource SSE!
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/stream?token=op-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 5. Ingest endpoint rejects op-secret, accepts ingest-secret
         let empty_sink = r#"{"sinkhole_id":"s0","events":[]}"#;
         let res = app
             .clone()

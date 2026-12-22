@@ -84,6 +84,15 @@ impl IfaceStatsRaw {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
+struct IfaceRlStateRaw {
+    sec_bucket: u64,
+    flow_count: u32,
+    syn_count: u32,
+}
+unsafe impl Pod for IfaceRlStateRaw {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct KvmStatsRaw {
     pub total_exits: u64,
     pub hlt_exits: u64,
@@ -349,6 +358,11 @@ impl EbpfCollector {
             }
             if let Some(map) = self.bpf.map_mut("IFACE_STATS")
                 && let Ok(mut m) = PerCpuHashMap::<_, u32, IfaceStatsRaw>::try_from(map)
+            {
+                let _ = m.remove(&idx);
+            }
+            if let Some(map) = self.bpf.map_mut("IFACE_RL")
+                && let Ok(mut m) = PerCpuHashMap::<_, u32, IfaceRlStateRaw>::try_from(map)
             {
                 let _ = m.remove(&idx);
             }
@@ -626,8 +640,9 @@ fn load_ebpf_object(obj_path: Option<&Path>) -> Result<Ebpf> {
 }
 
 /// Idempotently creates the isolated host sinkhole veth pair (`shade-sk0` <-> `shade-sk1`)
-/// with `arp off`, assigns `<sinkhole_ipv4>/32` on `shade-sk1`, and routes `10.70.254.0/24`
-/// back to `shade-sk1` so return packets hit `shade_sinkhole_return` on `shade-sk0`.
+/// with `arp off` and assigns `<sinkhole_ipv4>/32` on `shade-sk1`. Return packets from
+/// `shade-sinkhole` follow Virtax's per-VM `/32` routes directly to the shadow TAP, where
+/// `shade_shadow_dnat_egress` performs reverse-NAT before guest delivery.
 fn setup_transparent_sinkhole_veth(
     cfg: &TransparentSinkholeConfig,
 ) -> Result<(u32, [u8; 6], [u8; 6])> {
@@ -644,7 +659,6 @@ fn setup_transparent_sinkhole_veth(
     run_ip(&["link", "set", peer_dev, "arp", "off", "up"])?;
     // Ignore error if address already assigned
     let _ = run_ip(&["addr", "replace", &ip_cidr, "dev", peer_dev]);
-    run_ip(&["route", "replace", "10.70.254.0/24", "dev", peer_dev])?;
 
     let host_ifindex: u32 = std::fs::read_to_string(format!("/sys/class/net/{host_dev}/ifindex"))
         .context("read host veth ifindex")?

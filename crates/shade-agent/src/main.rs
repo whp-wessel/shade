@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use clap::Parser;
 use shade_common::{
-    FEATURE_NAMES, FeatureIngestBatch, SinkholeEvent, SinkholeEventKind, TrackedVm, VmFeatureWindow,
+    FEATURE_NAMES, FeatureIngestBatch, SinkholeEvent, SinkholeEventKind, SinkholeEventSource,
+    TrackedVm, VmFeatureWindow,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -148,6 +149,7 @@ async fn main() -> anyhow::Result<()> {
     let mut headers_delta_acc = 0u64;
     let mut kvm_exits_delta_acc = 0u64;
     let mut shadow_attempts_buf: Vec<SinkholeEvent> = Vec::new();
+    let mut empty_reconcile_streak: u32 = 0;
 
     let mut tick_interval = tokio::time::interval(Duration::from_secs(1));
     loop {
@@ -170,11 +172,18 @@ async fn main() -> anyhow::Result<()> {
         if last_reconcile.elapsed() >= Duration::from_secs(2) {
             match mapper.reconcile().await {
                 Ok(vms) => {
-                    if vms.is_empty() && !tracked_vms.is_empty() {
+                    if vms.is_empty() && !tracked_vms.is_empty() && empty_reconcile_streak < 1 {
+                        empty_reconcile_streak += 1;
                         tracing::debug!(
-                            "transient empty reconcile skipped; retaining active tracking"
+                            streak = empty_reconcile_streak,
+                            "single transient empty reconcile skipped; will clear if empty again"
                         );
                     } else {
+                        empty_reconcile_streak = if vms.is_empty() {
+                            empty_reconcile_streak.saturating_add(1)
+                        } else {
+                            0
+                        };
                         let mut active_ifaces: Vec<(u32, bool)> = Vec::new();
                         for v in vms.values() {
                             if v.nics.is_empty() {
@@ -283,6 +292,7 @@ async fn main() -> anyhow::Result<()> {
                     handshake_completed: false,
                     bytes_count: sa.pkt_len as u64,
                     rcode: (sa.is_dns != 0).then_some(sa.dns_rcode),
+                    source: SinkholeEventSource::PreEgressTcx,
                 });
             }
         }

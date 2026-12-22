@@ -6,31 +6,35 @@ use chrono::Utc;
 use parking_lot::Mutex;
 use shade_common::{
     AuditEntry, FeatureAttribution, FeatureVector, ShadowCase, ShadowPhase, ShadowVerdict,
-    SinkholeEvent, SinkholeEventKind, ThreatClass,
-};
-use shade_core::classifier::TwoHeadClassifier;
-pub use shade_core::verdict::{
-    ShadowTelemetrySample, evaluate_early_exit, evaluate_shadow_verdict,
+    SinkholeEvent, ThreatClass,
 };
 use uuid::Uuid;
 
 use super::guardrails::ShadowGuardrails;
-use crate::db::ShadeDb;
-use crate::virtax::{
-    QUARANTINE_NETWORK_CIDR, QUARANTINE_NETWORK_NAME, ShadowBootRequest, VirtaxClient,
-    build_quarantine_egress, verify_quarantine_egress_policy,
+use crate::classifier::TwoHeadClassifier;
+use crate::traits::{
+    CaseStore, QUARANTINE_NETWORK_CIDR, QUARANTINE_NETWORK_NAME, ShadowBootRequest,
+    VirtaxControlPlane, build_quarantine_egress, verify_quarantine_egress_policy,
 };
+use crate::verdict::{ShadowTelemetrySample, evaluate_early_exit, evaluate_shadow_verdict};
+
+/// Cap raw persisted `sinkhole_events` rows per shadow clone so a 6,691-handshake `nmap` burst
+/// never floods SQLite, while keeping 100% exact totals in memory and on `ShadowCase`.
+const MAX_PERSISTED_EVENTS_PER_SHADOW: usize = 100;
 
 /// Callback invoked when a case transitions state or reaches a confirmed verdict.
 pub type CaseEventHook = Arc<dyn Fn(ShadowCase) + Send + Sync>;
 
-/// Shadow-Fork Verification Orchestrator (spec.md Section 5.4).
-/// Runs the full 5-stage lifecycle with ML-backed host verification & early-exit short-circuiting:
-///   CAPTURE_POINT -> BOOT_SHADOW -> OBSERVE (early-exit 4-12s) -> VERDICT -> ALWAYS-DESTROY CLEANUP.
+/// Embeddable Shadow-Fork Verification Orchestrator (spec.md Section 5.4).
+///
+/// Parameterized strictly over `Arc<dyn VirtaxControlPlane>` and `Arc<dyn CaseStore>`,
+/// with zero HTTP or SQLite dependencies so `virtax-ctl` can embed it directly.
+/// Runs the 5-stage lifecycle with ML-backed host verification & early-exit short-circuiting:
+///   CAPTURE_POINT -> BOOT_SHADOW -> OBSERVE (early-exit 4–15s) -> VERDICT -> ALWAYS-DESTROY CLEANUP.
 #[derive(Clone)]
 pub struct ShadowOrchestrator {
-    virtax: Arc<dyn VirtaxClient>,
-    db: ShadeDb,
+    virtax: Arc<dyn VirtaxControlPlane>,
+    store: Arc<dyn CaseStore>,
     guardrails: ShadowGuardrails,
     classifier: Arc<Mutex<TwoHeadClassifier>>,
     sinkhole_cidr: Option<String>,
@@ -42,8 +46,8 @@ pub struct ShadowOrchestrator {
 
 impl ShadowOrchestrator {
     pub fn new(
-        virtax: Arc<dyn VirtaxClient>,
-        db: ShadeDb,
+        virtax: Arc<dyn VirtaxControlPlane>,
+        store: Arc<dyn CaseStore>,
         guardrails: ShadowGuardrails,
         classifier: Arc<Mutex<TwoHeadClassifier>>,
         sinkhole_cidr: Option<String>,
@@ -51,7 +55,7 @@ impl ShadowOrchestrator {
     ) -> Self {
         Self {
             virtax,
-            db,
+            store,
             guardrails,
             classifier,
             sinkhole_cidr,
@@ -123,53 +127,57 @@ impl ShadowOrchestrator {
         }
     }
 
-    /// Feed a `SinkholeEvent` from either transparent `shade-sinkhole` (matched by `shadow_ip`) or
-    /// `shade-agent`'s pre-egress TCX `SHADOW_EVENTS` ringbuf (matched by `shadow_machine_id`).
-    pub fn record_sinkhole_event(&self, ev: &SinkholeEvent) {
-        let _ = self.db.insert_sinkhole_event(ev);
-
-        let shadow_id = ev
-            .shadow_machine_id
-            .clone()
-            .or_else(|| self.ip_to_shadow_id.lock().get(&ev.shadow_ip).cloned());
-        let Some(sid) = shadow_id else {
+    /// Record a batch of `SinkholeEvent`s in memory (exact counters, zero double-counting,
+    /// zero blocking DB locks on the HTTP worker thread) and asynchronously persist up to
+    /// `MAX_PERSISTED_EVENTS_PER_SHADOW` sample rows per shadow clone via a single transaction.
+    pub fn record_sinkhole_events_batch(&self, events: &[SinkholeEvent]) {
+        if events.is_empty() {
             return;
-        };
+        }
 
-        let mut obs = self.active_obs.lock();
-        let Some(entry) = obs.get_mut(&sid) else {
-            return;
-        };
+        let mut to_persist = Vec::new();
+        {
+            let ip_map = self.ip_to_shadow_id.lock();
+            let mut obs = self.active_obs.lock();
 
-        match ev.kind {
-            SinkholeEventKind::DnsQuery => {
-                entry.dns_queries += 1;
-            }
-            SinkholeEventKind::TcpSyn => {
-                entry.tcp_syns += 1;
-                entry.unique_ports.insert(ev.dst_port);
-                if ev.dst_ip_hash != 0 {
-                    entry.unique_dst_hashes.insert(ev.dst_ip_hash);
+            for ev in events {
+                let shadow_id = ev
+                    .shadow_machine_id
+                    .as_deref()
+                    .or_else(|| ip_map.get(&ev.shadow_ip).map(String::as_str));
+                let Some(sid) = shadow_id else {
+                    continue;
+                };
+                let Some(entry) = obs.get_mut(sid) else {
+                    continue;
+                };
+
+                entry.record_event(ev);
+
+                if entry.persisted_event_rows < MAX_PERSISTED_EVENTS_PER_SHADOW {
+                    entry.persisted_event_rows += 1;
+                    let mut cloned = ev.clone();
+                    if cloned.shadow_machine_id.is_none() {
+                        cloned.shadow_machine_id = Some(sid.to_string());
+                    }
+                    to_persist.push(cloned);
                 }
-                entry
-                    .connection_timestamps_ms
-                    .push(ev.timestamp.timestamp_millis());
-            }
-            SinkholeEventKind::TcpHandshake => {
-                entry.tcp_handshakes += 1;
-                entry.unique_ports.insert(ev.dst_port);
-                if ev.dst_ip_hash != 0 {
-                    entry.unique_dst_hashes.insert(ev.dst_ip_hash);
-                }
-                entry
-                    .connection_timestamps_ms
-                    .push(ev.timestamp.timestamp_millis());
-            }
-            SinkholeEventKind::TcpDataAttempt | SinkholeEventKind::UdpAttempt => {
-                entry.bytes_attempted = entry.bytes_attempted.saturating_add(ev.bytes_count);
-                entry.unique_ports.insert(ev.dst_port);
             }
         }
+
+        if !to_persist.is_empty() {
+            let store = self.store.clone();
+            tokio::spawn(async move {
+                if let Err(err) = store.insert_sinkhole_events_batch(to_persist).await {
+                    tracing::debug!(error = %err, "failed to persist sinkhole event batch");
+                }
+            });
+        }
+    }
+
+    /// Convenience single-event recorder (used by tests and single-event callers).
+    pub fn record_sinkhole_event(&self, ev: &SinkholeEvent) {
+        self.record_sinkhole_events_batch(std::slice::from_ref(ev));
     }
 
     /// Trigger and execute a full Shadow-Fork verification case asynchronously.
@@ -227,12 +235,12 @@ impl ShadowOrchestrator {
             verdict_details: None,
             trigger_attributions,
         };
-        let _ = self.db.upsert_case(&initial_case);
         (self.on_case_update)(initial_case.clone());
 
         let orch = self.clone();
         tokio::spawn(async move {
             let _permit = permit; // Held until cleanup completes
+            let _ = orch.store.upsert_case(initial_case.clone()).await;
             let final_case = orch.run_case_lifecycle(initial_case).await;
             on_finished(final_case).await;
         });
@@ -451,8 +459,8 @@ impl ShadowOrchestrator {
         self.persist_and_emit(&case).await;
 
         let _ = self
-            .db
-            .insert_audit_async(AuditEntry {
+            .store
+            .insert_audit(AuditEntry {
                 id: Uuid::new_v4().to_string(),
                 timestamp: Utc::now(),
                 actor: "shade-shadow-orchestrator".into(),
@@ -480,7 +488,7 @@ impl ShadowOrchestrator {
     }
 
     async fn persist_and_emit(&self, case: &ShadowCase) {
-        let _ = self.db.upsert_case_async(case.clone()).await;
+        let _ = self.store.upsert_case(case.clone()).await;
         (self.on_case_update)(case.clone());
     }
 }
@@ -501,88 +509,5 @@ fn apply_sample_to_case(s: &ShadowTelemetrySample, case: &mut ShadowCase) {
     if !s.host_miner_probs.is_empty() {
         case.shadow_host_miner_prob =
             Some(s.host_miner_probs.iter().sum::<f64>() / s.host_miner_probs.len() as f64);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::*;
-    use crate::shadow::guardrails::GuardrailConfig;
-    use crate::virtax::MockVirtaxClient;
-
-    #[tokio::test]
-    async fn full_shadow_fork_lifecycle_confirms_scanner_early_and_destroys_clone() {
-        let mock = Arc::new(MockVirtaxClient::new());
-        mock.seed_production_vm("mch_prod_1", "sim-scanner", "10.64.0.10", Some("pnt_base"));
-        let db = ShadeDb::open_in_memory().unwrap();
-        let guard = ShadowGuardrails::new(GuardrailConfig {
-            observe_duration_sec: 12,
-            ..Default::default()
-        });
-        let clf = Arc::new(Mutex::new(
-            TwoHeadClassifier::load_from_dir(Path::new("/nonexistent")).unwrap(),
-        ));
-        let orch =
-            ShadowOrchestrator::new(mock.clone(), db.clone(), guard, clf, None, Arc::new(|_| {}));
-
-        let done_tx = Arc::new(tokio::sync::Notify::new());
-        let done_rx = done_tx.clone();
-        let orch_feed = orch.clone();
-        let mock_feed = mock.clone();
-
-        let case_id = orch
-            .spawn_verification(
-                "mch_prod_1".into(),
-                "sim-scanner".into(),
-                "worker-0".into(),
-                ThreatClass::NetScanner,
-                0.94,
-                "scanner test".into(),
-                vec![],
-                false,
-                move |_final_case| async move {
-                    done_tx.notify_one();
-                },
-            )
-            .unwrap();
-
-        // Wait briefly for shadow clone boot, then inject 45 SYN events -> should early-exit at 4s!
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let shadows: Vec<String> = mock_feed
-            .list_machines()
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|m| m.is_shadow_clone())
-            .map(|m| m.id)
-            .collect();
-        assert_eq!(shadows.len(), 1);
-        for port in 1000..1045u16 {
-            orch_feed.record_sinkhole_event(&SinkholeEvent {
-                timestamp: Utc::now(),
-                shadow_machine_id: Some(shadows[0].clone()),
-                shadow_ip: "10.70.254.10".into(),
-                kind: SinkholeEventKind::TcpSyn,
-                dst_port: port,
-                dst_ip_hash: port as u64,
-                handshake_completed: false,
-                bytes_count: 60,
-                rcode: None,
-            });
-        }
-
-        done_rx.notified().await;
-        let saved = db.get_case(&case_id).unwrap().unwrap();
-        assert_eq!(saved.phase, ShadowPhase::Completed);
-        assert_eq!(saved.verdict, ShadowVerdict::ConfirmedAbuse);
-        assert_eq!(saved.early_exit_sec, Some(4));
-        assert!(saved.forensic_point_retained);
-        assert_eq!(
-            mock.active_shadow_count(),
-            0,
-            "shadow clone must be destroyed"
-        );
     }
 }

@@ -26,6 +26,9 @@
 #ifndef BPF_F_PSEUDO_HDR
 #define BPF_F_PSEUDO_HDR (1ULL << 4)
 #endif
+#ifndef BPF_F_MARK_MANGLED_0
+#define BPF_F_MARK_MANGLED_0 (1ULL << 5)
+#endif
 
 #define ETH_P_IP   0x0800
 #define ETH_P_IPV6 0x86DD
@@ -42,8 +45,9 @@
 #define SVM_EXIT_IOIO          0x07b
 #define SVM_EXIT_NPF           0x400
 
-// Max flow samples emitted per VM per second per CPU (prevents masscan noisy-neighbor ringbuf DoS)
+// Max flow samples & SYN pulses emitted per VM per second per CPU (prevents masscan noisy-neighbor ringbuf DoS)
 #define FLOW_SAMPLE_RATE_CAP_PER_CPU 256
+#define SYN_PULSE_RATE_CAP_PER_CPU   64
 
 struct shade_cfg {
     __u64 ip_hash_salt;
@@ -74,8 +78,8 @@ struct iface_stats {
 
 struct iface_rl_state {
     __u64 sec_bucket;
-    __u32 count;
-    __u32 pad;
+    __u32 flow_count;
+    __u32 syn_count;
 };
 
 struct kvm_stats {
@@ -223,24 +227,46 @@ static __always_inline int allow_flow_sample(__u32 ifindex, __u64 now_ns) {
     __u64 sec = now_ns / 1000000000ULL;
     struct iface_rl_state *rl = bpf_map_lookup_elem(&IFACE_RL, &ifindex);
     if (!rl) {
-        struct iface_rl_state init = { .sec_bucket = sec, .count = 1, .pad = 0 };
+        struct iface_rl_state init = { .sec_bucket = sec, .flow_count = 1, .syn_count = 0 };
         bpf_map_update_elem(&IFACE_RL, &ifindex, &init, BPF_NOEXIST);
         return 1;
     }
     if (rl->sec_bucket != sec) {
         rl->sec_bucket = sec;
-        rl->count = 1;
+        rl->flow_count = 1;
+        rl->syn_count = 0;
         return 1;
     }
-    if (rl->count >= FLOW_SAMPLE_RATE_CAP_PER_CPU) {
+    if (rl->flow_count >= FLOW_SAMPLE_RATE_CAP_PER_CPU) {
         return 0;
     }
-    rl->count += 1;
+    rl->flow_count += 1;
+    return 1;
+}
+
+static __always_inline int allow_syn_pulse(__u32 ifindex, __u64 now_ns) {
+    __u64 sec = now_ns / 1000000000ULL;
+    struct iface_rl_state *rl = bpf_map_lookup_elem(&IFACE_RL, &ifindex);
+    if (!rl) {
+        struct iface_rl_state init = { .sec_bucket = sec, .flow_count = 0, .syn_count = 1 };
+        bpf_map_update_elem(&IFACE_RL, &ifindex, &init, BPF_NOEXIST);
+        return 1;
+    }
+    if (rl->sec_bucket != sec) {
+        rl->sec_bucket = sec;
+        rl->flow_count = 0;
+        rl->syn_count = 1;
+        return 1;
+    }
+    if (rl->syn_count >= SYN_PULSE_RATE_CAP_PER_CPU) {
+        return 0;
+    }
+    rl->syn_count += 1;
     return 1;
 }
 
 // Passive, zero-modification L3/L4 header accounting (used for ALL VMs).
-static __always_inline int process_packet_passive(struct __sk_buff *skb, int is_vm_egress) {
+static __always_inline int process_packet_passive(struct __sk_buff *skb, int is_vm_egress, int emit_shadow_events) {
     void *data = (void *)(long)skb->data;
     void *data_end = (void *)(long)skb->data_end;
 
@@ -386,8 +412,8 @@ static __always_inline int process_packet_passive(struct __sk_buff *skb, int is_
             }
         }
 
-        // Emit SYN pulse for 90s Inter-Arrival Time (IAT) periodicity tracking
-        if ((tcp_flags & 0x02) && !(tcp_flags & 0x10)) {
+        // Emit per-VM rate-limited SYN pulse for 90s Inter-Arrival Time (IAT) periodicity tracking
+        if ((tcp_flags & 0x02) && !(tcp_flags & 0x10) && allow_syn_pulse(ifindex, now_ns)) {
             struct syn_pulse *sp = bpf_ringbuf_reserve(&SYN_PULSES, sizeof(*sp), 0);
             if (sp) {
                 sp->ts_ns = now_ns;
@@ -399,22 +425,25 @@ static __always_inline int process_packet_passive(struct __sk_buff *skb, int is_
             }
         }
 
-        // Emit compact 32B attempt header for quarantined shadow clone taps (zero payload bytes!)
-        __u8 *is_shadow = bpf_map_lookup_elem(&SHADOW_IFACES, &ifindex);
-        if (is_shadow && (((tcp_flags & 0x02) && !(tcp_flags & 0x10)) || is_dns || (l4_proto == IPPROTO_TCP && pkt_len > 60))) {
-            struct shadow_attempt *ev = bpf_ringbuf_reserve(&SHADOW_EVENTS, sizeof(*ev), 0);
-            if (ev) {
-                ev->ts_ns = now_ns;
-                ev->dst_ip_hash = dst_hash;
-                ev->ifindex = ifindex;
-                ev->dst_port = dport;
-                ev->pkt_len = (__u16)(pkt_len > 65535 ? 65535 : pkt_len);
-                ev->proto = l4_proto;
-                ev->tcp_flags = tcp_flags;
-                ev->dns_rcode = dns_rcode;
-                ev->is_dns = is_dns;
-                ev->pad = 0;
-                bpf_ringbuf_submit(ev, 0);
+        // Emit compact 32B attempt header for passive shadow taps (suppressed when transparent DNAT
+        // redirects to `shade-sinkhole` so DNS queries & bytes are NEVER double-counted!)
+        if (emit_shadow_events) {
+            __u8 *is_shadow = bpf_map_lookup_elem(&SHADOW_IFACES, &ifindex);
+            if (is_shadow && (((tcp_flags & 0x02) && !(tcp_flags & 0x10)) || is_dns || (l4_proto == IPPROTO_TCP && pkt_len > 60))) {
+                struct shadow_attempt *ev = bpf_ringbuf_reserve(&SHADOW_EVENTS, sizeof(*ev), 0);
+                if (ev) {
+                    ev->ts_ns = now_ns;
+                    ev->dst_ip_hash = dst_hash;
+                    ev->ifindex = ifindex;
+                    ev->dst_port = dport;
+                    ev->pkt_len = (__u16)(pkt_len > 65535 ? 65535 : pkt_len);
+                    ev->proto = l4_proto;
+                    ev->tcp_flags = tcp_flags;
+                    ev->dns_rcode = dns_rcode;
+                    ev->is_dns = is_dns;
+                    ev->pad = 0;
+                    bpf_ringbuf_submit(ev, 0);
+                }
             }
         }
     }
@@ -429,26 +458,27 @@ static __always_inline int process_packet_passive(struct __sk_buff *skb, int is_
 // On a VM TAP device, TC ingress = packets transmitted BY the guest VM (VM egress).
 SEC("classifier")
 int shade_tc_ingress(struct __sk_buff *skb) {
-    return process_packet_passive(skb, 1);
+    return process_packet_passive(skb, 1, 1);
 }
 
 // On a VM TAP device, TC egress = packets delivered TO the guest VM (VM ingress).
 SEC("classifier")
 int shade_tc_egress(struct __sk_buff *skb) {
-    return process_packet_passive(skb, 0);
+    return process_packet_passive(skb, 0, 0);
 }
 
 // =========================================================================
 // SHADOW-ONLY TRANSPARENT SINKHOLE DNAT / RETURN REDIRECTOR
-// Attached ONLY to `shade.role=shadow` TAPs and isolated local `shade-sk0` veth!
-// NEVER attached to production VMs. If shade-agent dies, Virtax `at_the_machine`
-// remains fail-closed (`Allow(198.18.254.1/32), Deny(0.0.0.0/0)`).
+// Attached ONLY to `shade.role=shadow` TAPs! NEVER attached to production VMs.
+// If shade-agent dies, Virtax `at_the_machine` remains fail-closed
+// (`Allow(198.18.254.1/32), Deny(0.0.0.0/0)`).
 // =========================================================================
 
 SEC("classifier")
 int shade_shadow_dnat_ingress(struct __sk_buff *skb) {
-    // 1. Always run standard passive header accounting + SHADOW_EVENTS first
-    process_packet_passive(skb, 1);
+    // 1. Run standard passive L3/L4 accounting WITHOUT emitting SHADOW_EVENTS
+    //    (transparent `shade-sinkhole` emits exact DNS/handshake/byte events — zero double-counting!)
+    process_packet_passive(skb, 1, 0);
 
     __u32 k0 = 0;
     struct shade_cfg *cfg = bpf_map_lookup_elem(&SHADE_CFG, &k0);
@@ -493,6 +523,7 @@ int shade_shadow_dnat_ingress(struct __sk_buff *skb) {
     __u32 orig_daddr = ip->daddr;
     __u16 sport = 0, orig_dport = 0;
     __u16 target_dport_host = 0;
+    __u16 udp_check = 0;
 
     if (proto == IPPROTO_TCP) {
         struct tcphdr *tcp = (void *)ip + 20;
@@ -507,6 +538,7 @@ int shade_shadow_dnat_ingress(struct __sk_buff *skb) {
             return TCX_NEXT;
         sport = bpf_ntohs(udp->source);
         orig_dport = bpf_ntohs(udp->dest);
+        udp_check = udp->check;
         // Only transparently answer DNS on UDP/53; non-DNS UDP falls through to Virtax deny-all
         if (orig_dport != 53)
             return TCX_NEXT;
@@ -552,14 +584,22 @@ int shade_shadow_dnat_ingress(struct __sk_buff *skb) {
 
     if (bpf_l3_csum_replace(skb, ip_csum_off, orig_daddr, new_daddr, sizeof(new_daddr)) < 0)
         return TCX_NEXT;
-    if (bpf_l4_csum_replace(skb, l4_csum_off, orig_daddr, new_daddr, BPF_F_PSEUDO_HDR | sizeof(new_daddr)) < 0)
-        return TCX_NEXT;
+    // RFC 768: IPv4 UDP checksum 0 means "unused" — never mangle a 0 checksum into a bogus value!
+    int update_l4_csum = (proto == IPPROTO_TCP) || (udp_check != 0);
+    __u64 l4_pseudo_flags = BPF_F_PSEUDO_HDR | sizeof(new_daddr) | ((proto == IPPROTO_UDP) ? BPF_F_MARK_MANGLED_0 : 0);
+    __u64 l4_port_flags = sizeof(new_dport_be) | ((proto == IPPROTO_UDP) ? BPF_F_MARK_MANGLED_0 : 0);
+    if (update_l4_csum) {
+        if (bpf_l4_csum_replace(skb, l4_csum_off, orig_daddr, new_daddr, l4_pseudo_flags) < 0)
+            return TCX_NEXT;
+    }
     if (bpf_skb_store_bytes(skb, ip_daddr_off, &new_daddr, sizeof(new_daddr), 0) < 0)
         return TCX_NEXT;
 
     if (old_dport_be != new_dport_be) {
-        if (bpf_l4_csum_replace(skb, l4_csum_off, old_dport_be, new_dport_be, sizeof(new_dport_be)) < 0)
-            return TCX_NEXT;
+        if (update_l4_csum) {
+            if (bpf_l4_csum_replace(skb, l4_csum_off, old_dport_be, new_dport_be, l4_port_flags) < 0)
+                return TCX_NEXT;
+        }
         if (bpf_skb_store_bytes(skb, l4_dport_off, &new_dport_be, sizeof(new_dport_be), 0) < 0)
             return TCX_NEXT;
     }
@@ -568,14 +608,14 @@ int shade_shadow_dnat_ingress(struct __sk_buff *skb) {
     return bpf_redirect(target_veth, 0);
 }
 
-    // Attached ONLY to shadow clone TAP TCX Egress: reverse-NATs replies from `shade-sinkhole`
+// Attached ONLY to shadow clone TAP TCX Egress: reverse-NATs replies from `shade-sinkhole`
 // back to the original destination IP/port before the packet enters the shadow guest VM!
 SEC("classifier")
 int shade_shadow_dnat_egress(struct __sk_buff *skb) {
     __u32 k0 = 0;
     struct shade_cfg *cfg = bpf_map_lookup_elem(&SHADE_CFG, &k0);
     if (!cfg || !cfg->enable_shadow_dnat || cfg->sinkhole_ipv4 == 0)
-        return process_packet_passive(skb, 0);
+        return process_packet_passive(skb, 0, 0);
 
     __u32 sink_ip = cfg->sinkhole_ipv4;
 
@@ -583,37 +623,39 @@ int shade_shadow_dnat_egress(struct __sk_buff *skb) {
     void *data_end = (void *)(long)skb->data_end;
     struct ethhdr *eth = data;
     if ((void *)(eth + 1) > data_end)
-        return process_packet_passive(skb, 0);
+        return process_packet_passive(skb, 0, 0);
     if (bpf_ntohs(eth->h_proto) != ETH_P_IP)
-        return process_packet_passive(skb, 0);
+        return process_packet_passive(skb, 0, 0);
 
     struct iphdr *ip = (void *)(eth + 1);
     if ((void *)(ip + 1) > data_end)
-        return process_packet_passive(skb, 0);
+        return process_packet_passive(skb, 0, 0);
     if (ip->ihl * 4 != 20)
-        return process_packet_passive(skb, 0);
+        return process_packet_passive(skb, 0, 0);
 
     __u8 proto = ip->protocol;
     if (proto != IPPROTO_TCP && proto != IPPROTO_UDP)
-        return process_packet_passive(skb, 0);
+        return process_packet_passive(skb, 0, 0);
     if (ip->saddr != sink_ip)
-        return process_packet_passive(skb, 0);
+        return process_packet_passive(skb, 0, 0);
 
     __u32 shadow_ip = ip->daddr;
     __u16 sink_sport = 0, shadow_dport = 0;
+    __u16 udp_check = 0;
 
     if (proto == IPPROTO_TCP) {
         struct tcphdr *tcp = (void *)ip + 20;
         if ((void *)(tcp + 1) > data_end)
-            return process_packet_passive(skb, 0);
+            return process_packet_passive(skb, 0, 0);
         sink_sport = bpf_ntohs(tcp->source);
         shadow_dport = bpf_ntohs(tcp->dest);
     } else {
         struct udphdr *udp = (void *)ip + 20;
         if ((void *)(udp + 1) > data_end)
-            return process_packet_passive(skb, 0);
+            return process_packet_passive(skb, 0, 0);
         sink_sport = bpf_ntohs(udp->source);
         shadow_dport = bpf_ntohs(udp->dest);
+        udp_check = udp->check;
     }
 
     struct shadow_nat_key nk = {
@@ -624,7 +666,7 @@ int shade_shadow_dnat_egress(struct __sk_buff *skb) {
     };
     struct shadow_nat_val *nv = bpf_map_lookup_elem(&SHADOW_NAT, &nk);
     if (!nv)
-        return process_packet_passive(skb, 0);
+        return process_packet_passive(skb, 0, 0);
 
     __u32 old_saddr = sink_ip;
     __u32 new_saddr = nv->orig_daddr;
@@ -638,25 +680,33 @@ int shade_shadow_dnat_egress(struct __sk_buff *skb) {
 
     if (bpf_l3_csum_replace(skb, ip_csum_off, old_saddr, new_saddr, sizeof(new_saddr)) < 0)
         return TCX_NEXT;
-    if (bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, BPF_F_PSEUDO_HDR | sizeof(new_saddr)) < 0)
-        return TCX_NEXT;
+    int update_l4_csum = (proto == IPPROTO_TCP) || (udp_check != 0);
+    __u64 l4_pseudo_flags = BPF_F_PSEUDO_HDR | sizeof(new_saddr) | ((proto == IPPROTO_UDP) ? BPF_F_MARK_MANGLED_0 : 0);
+    __u64 l4_port_flags = sizeof(new_sport_be) | ((proto == IPPROTO_UDP) ? BPF_F_MARK_MANGLED_0 : 0);
+    if (update_l4_csum) {
+        if (bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, l4_pseudo_flags) < 0)
+            return TCX_NEXT;
+    }
     if (bpf_skb_store_bytes(skb, ip_saddr_off, &new_saddr, sizeof(new_saddr), 0) < 0)
         return TCX_NEXT;
 
     if (old_sport_be != new_sport_be) {
-        if (bpf_l4_csum_replace(skb, l4_csum_off, old_sport_be, new_sport_be, sizeof(new_sport_be)) < 0)
-            return TCX_NEXT;
+        if (update_l4_csum) {
+            if (bpf_l4_csum_replace(skb, l4_csum_off, old_sport_be, new_sport_be, l4_port_flags) < 0)
+                return TCX_NEXT;
+        }
         if (bpf_skb_store_bytes(skb, l4_sport_off, &new_sport_be, sizeof(new_sport_be), 0) < 0)
             return TCX_NEXT;
     }
 
-    return process_packet_passive(skb, 0);
+    return process_packet_passive(skb, 0, 0);
 }
 
 // =========================================================================
-// LOCK-FREE PERCPU KVM TRACEPOINTS (Intel VMX + AMD SVM)
+// LOCK-FREE PERCPU KVM TRACEPOINTS (x86_64 VMX/SVM + ARM64 Safe Fallback)
 // =========================================================================
 
+#if defined(__TARGET_ARCH_x86)
 struct kvm_exit_tp_args {
     __u64 common_header;
     __u32 exit_reason;
@@ -698,6 +748,19 @@ int shade_kvm_exit(struct kvm_exit_tp_args *ctx) {
 
     return 0;
 }
+#else
+// Non-x86 (e.g. aarch64): tracepoint/kvm/kvm_exit uses a different layout (esr_ec/vcpu_pc).
+// Count total_exits safely without reading x86-only struct offsets.
+SEC("tracepoint/kvm/kvm_exit")
+int shade_kvm_exit(void *ctx) {
+    __u32 tgid = (__u32)(bpf_get_current_pid_tgid() >> 32);
+    struct kvm_stats *ks = bpf_map_lookup_elem(&KVM_STATS, &tgid);
+    if (!ks)
+        return 0;
+    ks->total_exits += 1;
+    return 0;
+}
+#endif
 
 SEC("tracepoint/kvm/kvm_mmio")
 int shade_kvm_mmio(void *ctx) {

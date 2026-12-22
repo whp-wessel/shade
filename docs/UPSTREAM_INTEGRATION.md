@@ -32,9 +32,10 @@ Emit a lightweight internal `VmLifecycleEvent` whenever `virtax-worker` spawns, 
 ### 3. `virtax-ctl` — `WatchMachines` Streaming RPC & Embedded `shade-core`
 - Add `rpc WatchMachines(WatchRequest) returns (stream MachineDelta)` to `virtax-control-api` so worker agents and controllers receive sub-millisecond lifecycle updates instead of 2s polling.
 - Depend directly on `shade-core` (`cargo add shade-core`) inside `virtax-ctl`:
-  - Implement `shade_core::VirtaxControlPlane` directly over `virtax-ctl`'s internal `MachineManager` / `PointManager` / `NetworkManager` (enforcing zero-inspection by type signature — no `exec` or `fs` methods exist on the trait).
-  - Implement `shade_core::CaseStore` over `virtax-ctl`'s existing metadata store.
-  - Ship the compact gzipped default model bundle (`models/*.json.gz`, `< 800 KB` total) embedded via `include_bytes!`, running pure-Rust inference in **`~33–62 µs/window`** with zero C++/ONNX/Python runtime dependencies.
+  - Implement `shade_core::traits::VirtaxControlPlane` directly over `virtax-ctl`'s internal `MachineManager` / `PointManager` / `NetworkManager` (the exact trait implemented by `shade-controller`'s `LiveVirtaxClient` and `MockVirtaxClient`, enforcing zero-inspection by type signature — no `exec` or `fs` methods exist on the trait).
+  - Implement `shade_core::traits::CaseStore` over `virtax-ctl`'s existing metadata store (the exact async trait implemented by `shade-controller`'s `ShadeDb`).
+  - Instantiate `shade_core::shadow::{ShadowGuardrails, ShadowOrchestrator}` directly with `Arc<dyn VirtaxControlPlane>` and `Arc<dyn CaseStore>` — zero duplication of Shadow-Fork orchestration, guardrails, TTL watchdog, or early-exit logic.
+  - Ship the compact gzipped default model bundle (`models/*.json.gz`, `1.6 MB` total) embedded via `include_bytes!`, running pure-Rust inference in **`~44–62 µs/window`** with zero C++/ONNX/Python runtime dependencies.
 
 ### 4. Opt-In Cluster Configuration (`control.toml` / Cargo Feature `abuse-guard`)
 Keep the core hypervisor 100% lean for clusters that do not enable abuse detection via a compile-time Cargo feature (`--features abuse-guard`) and a single config block in `/etc/virtax/control.toml`:

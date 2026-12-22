@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use shade_common::{
     AlertRecord, AuditEntry, ClusterStatusResponse, FeatureIngestBatch, MachineView, PolicyMode,
@@ -25,6 +25,14 @@ struct TrackedMachineState {
     net_hist: VecDeque<f64>,
 }
 
+/// Per-worker agent heartbeat metadata for live `shade-ctl verify` health checks.
+#[derive(Debug, Clone)]
+pub struct WorkerHeartbeat {
+    pub last_seen: DateTime<Utc>,
+    pub tracked_vms: usize,
+    pub pmu_available: bool,
+}
+
 /// Shared runtime state for `shade-controller`.
 /// Uses non-poisoning `parking_lot::Mutex`, async `spawn_blocking` SQLite calls,
 /// and a background dead-VM TTL reaper so controller memory stays O(live VMs).
@@ -38,6 +46,7 @@ pub struct AppState {
     pub stream_tx: broadcast::Sender<StreamEvent>,
     pub auth_enabled: bool,
     machines: Arc<Mutex<HashMap<String, TrackedMachineState>>>,
+    worker_heartbeats: Arc<Mutex<HashMap<String, WorkerHeartbeat>>>,
     policies: Arc<Mutex<(PolicyMode, BTreeMap<String, PolicyMode>)>>,
     pmu_mode: Arc<Mutex<String>>,
     headers_observed: Arc<AtomicU64>,
@@ -58,14 +67,15 @@ impl AppState {
         initial_policy: PolicyMode,
         auth_enabled: bool,
     ) -> Self {
-        let (db_global, db_scoped) = db
-            .load_policies()
-            .unwrap_or((initial_policy, BTreeMap::new()));
-        let global = if db_scoped.is_empty() && db_global == PolicyMode::ShadowVerify {
-            let _ = db.set_policy("global", initial_policy);
-            initial_policy
-        } else {
-            db_global
+        let (db_global, db_scoped) = db.load_policies().unwrap_or((None, BTreeMap::new()));
+        // Only write `initial_policy` when `"global"` has never been persisted in SQLite.
+        // Preserves an operator's explicit `ShadowVerify` policy across `--policy auto_contain` restarts!
+        let global = match db_global {
+            Some(persisted) => persisted,
+            None => {
+                let _ = db.set_policy("global", initial_policy);
+                initial_policy
+            }
         };
         Self {
             db,
@@ -76,6 +86,7 @@ impl AppState {
             stream_tx,
             auth_enabled,
             machines: Arc::new(Mutex::new(HashMap::new())),
+            worker_heartbeats: Arc::new(Mutex::new(HashMap::new())),
             policies: Arc::new(Mutex::new((global, db_scoped))),
             pmu_mode: Arc::new(Mutex::new("probing".into())),
             headers_observed: Arc::new(AtomicU64::new(0)),
@@ -83,6 +94,10 @@ impl AppState {
             windows_processed: Arc::new(AtomicU64::new(0)),
             started_at: Instant::now(),
         }
+    }
+
+    pub fn worker_heartbeats(&self) -> HashMap<String, WorkerHeartbeat> {
+        self.worker_heartbeats.lock().clone()
     }
 
     /// Background TTL reaper: prunes vanished/stopped VMs unseen for `> max_stale_sec`
@@ -225,10 +240,21 @@ impl AppState {
                 "nopmu_fallback".into()
             };
         }
+        {
+            self.worker_heartbeats.lock().insert(
+                batch.worker_id.clone(),
+                WorkerHeartbeat {
+                    last_seen: Utc::now(),
+                    tracked_vms: batch.windows.len(),
+                    pmu_available: batch.pmu_available,
+                },
+            );
+        }
 
-        // 1. Forward pre-egress TCX shadow attempt events to ShadowOrchestrator
-        for ev in &batch.shadow_attempts {
-            self.orchestrator.record_sinkhole_event(ev);
+        // 1. Forward pre-egress TCX shadow attempt events as a single async batch
+        if !batch.shadow_attempts.is_empty() {
+            self.orchestrator
+                .record_sinkhole_events_batch(&batch.shadow_attempts);
         }
 
         // 2. Process each VM feature window
@@ -254,9 +280,8 @@ impl AppState {
     }
 
     pub fn ingest_sinkhole(&self, batch: SinkholeIngestBatch) {
-        for ev in &batch.events {
-            self.orchestrator.record_sinkhole_event(ev);
-        }
+        self.orchestrator
+            .record_sinkhole_events_batch(&batch.events);
     }
 
     async fn process_production_window(&self, worker_id: &str, win: VmFeatureWindow) {
@@ -620,7 +645,7 @@ mod tests {
         let guard = ShadowGuardrails::new(GuardrailConfig::default());
         let orch = ShadowOrchestrator::new(
             mock.clone(),
-            db.clone(),
+            Arc::new(db.clone()),
             guard,
             clf.clone(),
             None,
@@ -697,5 +722,44 @@ mod tests {
         assert_eq!(state.list_machines().len(), 1);
         assert_eq!(state.list_machines()[0].machine_id, "mch_contained");
         assert_eq!(clf.lock().tracked_hysteresis_len(), 1);
+    }
+
+    #[test]
+    fn persisted_shadow_verify_policy_survives_restart_with_auto_contain_flag() {
+        let mock = Arc::new(MockVirtaxClient::new());
+        let db = ShadeDb::open_in_memory().unwrap();
+        db.set_policy("global", PolicyMode::ShadowVerify).unwrap();
+
+        let clf = Arc::new(Mutex::new(
+            TwoHeadClassifier::load_from_dir(Path::new("/nonexistent")).unwrap(),
+        ));
+        let guard = ShadowGuardrails::new(GuardrailConfig::default());
+        let orch = ShadowOrchestrator::new(
+            mock.clone(),
+            Arc::new(db.clone()),
+            guard,
+            clf.clone(),
+            None,
+            Arc::new(|_| {}),
+        );
+        let cont = ContainmentEngine::new(
+            mock.clone(),
+            db.clone(),
+            ContainmentProfileConfig::default(),
+            None,
+        );
+        let (tx, _) = broadcast::channel(8);
+        // Restart with CLI default `--policy auto_contain`: MUST preserve persisted `shadow_verify`!
+        let state = AppState::new(
+            db,
+            mock,
+            clf,
+            orch,
+            cont,
+            tx,
+            PolicyMode::AutoContain,
+            false,
+        );
+        assert_eq!(state.cluster_status().policy_mode, PolicyMode::ShadowVerify);
     }
 }
