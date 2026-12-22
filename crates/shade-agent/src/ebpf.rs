@@ -449,8 +449,7 @@ impl EbpfCollector {
             }
             for &pid in active_pids {
                 if !self.tracked_pids.contains(&pid)
-                    && let Ok(z) =
-                        PerCpuValues::try_from(vec![KvmStatsRaw::default(); self.n_cpus])
+                    && let Ok(z) = PerCpuValues::try_from(vec![KvmStatsRaw::default(); self.n_cpus])
                     && kvm_map.insert(&pid, z, 0).is_ok()
                 {
                     self.tracked_pids.insert(pid);
@@ -622,9 +621,7 @@ fn load_ebpf_object(obj_path: Option<&Path>) -> Result<Ebpf> {
             return Ebpf::load_file(fallback)
                 .with_context(|| format!("failed to load eBPF ELF at {}", fallback.display()));
         }
-        anyhow::bail!(
-            "shade_ebpf.o not found (run `just build-ebpf` or pass `--ebpf-obj <path>`)"
-        );
+        anyhow::bail!("shade_ebpf.o not found (run `just build-ebpf` or pass `--ebpf-obj <path>`)");
     }
 }
 

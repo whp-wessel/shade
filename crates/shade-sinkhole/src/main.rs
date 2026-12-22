@@ -200,7 +200,14 @@ fn ensure_sinkhole_veth(bind_ip: Ipv4Addr) -> anyhow::Result<()> {
     let ip_cidr = format!("{bind_ip}/32");
     if !Path::new("/sys/class/net/shade-sk0").exists() {
         run_ip(&[
-            "link", "add", "shade-sk0", "type", "veth", "peer", "name", "shade-sk1",
+            "link",
+            "add",
+            "shade-sk0",
+            "type",
+            "veth",
+            "peer",
+            "name",
+            "shade-sk1",
         ])?;
     }
     run_ip(&["link", "set", "shade-sk0", "arp", "off", "up"])?;

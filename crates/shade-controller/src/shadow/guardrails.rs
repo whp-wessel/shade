@@ -308,14 +308,20 @@ mod tests {
             max_concurrent_shadows_per_worker: 2,
             ..Default::default()
         });
-        let p1 = g.try_acquire("worker-0", "mch_1", "c1", false).expect("w0 slot 1");
-        let p2 = g.try_acquire("worker-0", "mch_2", "c2", false).expect("w0 slot 2");
+        let p1 = g
+            .try_acquire("worker-0", "mch_1", "c1", false)
+            .expect("w0 slot 1");
+        let p2 = g
+            .try_acquire("worker-0", "mch_2", "c2", false)
+            .expect("w0 slot 2");
         assert!(
             g.try_acquire("worker-0", "mch_3", "c3", false).is_err(),
             "3rd on worker-0 must be blocked"
         );
         // worker-1 is independent and still has full concurrency!
-        let p3 = g.try_acquire("worker-1", "mch_4", "c4", false).expect("w1 slot 1");
+        let p3 = g
+            .try_acquire("worker-1", "mch_4", "c4", false)
+            .expect("w1 slot 1");
         assert_eq!(g.active_shadow_count(), 3);
         assert_eq!(g.active_shadow_count_for_worker("worker-0"), 2);
         assert_eq!(g.active_shadow_count_for_worker("worker-1"), 1);

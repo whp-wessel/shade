@@ -404,7 +404,10 @@ impl ShadowOrchestrator {
             if !shadow_ip.is_empty() {
                 self.ip_to_shadow_id.lock().remove(&shadow_ip);
             }
-            self.active_obs.lock().remove(&shadow_id).unwrap_or_default()
+            self.active_obs
+                .lock()
+                .remove(&shadow_id)
+                .unwrap_or_default()
         };
 
         // STAGE 4: VERDICT
@@ -521,14 +524,8 @@ mod tests {
         let clf = Arc::new(Mutex::new(
             TwoHeadClassifier::load_from_dir(Path::new("/nonexistent")).unwrap(),
         ));
-        let orch = ShadowOrchestrator::new(
-            mock.clone(),
-            db.clone(),
-            guard,
-            clf,
-            None,
-            Arc::new(|_| {}),
-        );
+        let orch =
+            ShadowOrchestrator::new(mock.clone(), db.clone(), guard, clf, None, Arc::new(|_| {}));
 
         let done_tx = Arc::new(tokio::sync::Notify::new());
         let done_rx = done_tx.clone();

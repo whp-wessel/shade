@@ -14,9 +14,17 @@ pub trait TelemetrySource: Send + Sync {
 /// Enforces zero-inspection by design: NEVER exposes `exec` or `fs` APIs.
 #[async_trait]
 pub trait VirtaxControlPlane: Send + Sync {
-    async fn capture_live_point(&self, machine_id: &str, name: &str) -> Result<(String, String, u64)>;
-    async fn set_egress(&self, machine_id: &str, net_name: &str, policy: EgressPolicy)
-    -> Result<()>;
+    async fn capture_live_point(
+        &self,
+        machine_id: &str,
+        name: &str,
+    ) -> Result<(String, String, u64)>;
+    async fn set_egress(
+        &self,
+        machine_id: &str,
+        net_name: &str,
+        policy: EgressPolicy,
+    ) -> Result<()>;
     async fn destroy_shadow(&self, shadow_machine_id: &str) -> Result<()>;
     async fn delete_point(&self, point_id: &str) -> Result<()>;
 }

@@ -430,7 +430,10 @@ impl ShadeDb {
     }
 
     pub fn get_active_egress_snapshot(&self, machine_id: &str) -> Result<Option<EgressSnapshot>> {
-        Ok(self.get_active_egress_snapshots(machine_id)?.into_iter().next())
+        Ok(self
+            .get_active_egress_snapshots(machine_id)?
+            .into_iter()
+            .next())
     }
 
     pub fn mark_egress_restored(&self, machine_id: &str) -> Result<()> {

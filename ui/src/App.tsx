@@ -83,15 +83,32 @@ export default function App() {
   const [sseConnected, setSseConnected] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [auditFilter, setAuditFilter] = useState("");
+  const [apiToken, setApiToken] = useState<string>(
+    () => sessionStorage.getItem("shade_api_key") ?? ""
+  );
+  const [authRequired, setAuthRequired] = useState(false);
+  const [tokenInput, setTokenInput] = useState("");
+
+  function authHeaders(extra?: Record<string, string>): Record<string, string> {
+    const h: Record<string, string> = { ...(extra ?? {}) };
+    if (apiToken) h["Authorization"] = `Bearer ${apiToken}`;
+    return h;
+  }
 
   async function refreshAll() {
     try {
+      const headers = authHeaders();
       const [stR, mR, cR, aR] = await Promise.all([
-        fetch("/api/v1/status"),
-        fetch("/api/v1/machines"),
-        fetch("/api/v1/cases"),
-        fetch("/api/v1/audit"),
+        fetch("/api/v1/status", { headers }),
+        fetch("/api/v1/machines", { headers }),
+        fetch("/api/v1/cases", { headers }),
+        fetch("/api/v1/audit", { headers }),
       ]);
+      if (stR.status === 401 || mR.status === 401) {
+        setAuthRequired(true);
+        return;
+      }
+      setAuthRequired(false);
       if (stR.ok) setStatus(await stR.json());
       if (mR.ok) setMachines(await mR.json());
       if (cR.ok) setCases(await cR.json());
@@ -104,7 +121,10 @@ export default function App() {
   useEffect(() => {
     refreshAll();
     const poll = setInterval(refreshAll, 5000);
-    const es = new EventSource("/api/v1/stream");
+    const streamUrl = apiToken
+      ? `/api/v1/stream?token=${encodeURIComponent(apiToken)}`
+      : "/api/v1/stream";
+    const es = new EventSource(streamUrl);
     es.onopen = () => setSseConnected(true);
     es.onerror = () => setSseConnected(false);
     es.onmessage = (ev) => {
@@ -137,7 +157,7 @@ export default function App() {
       clearInterval(poll);
       es.close();
     };
-  }, []);
+  }, [apiToken]);
 
   const groupedMachines = useMemo(() => {
     const groups: Record<string, MachineView[]> = {};
@@ -172,7 +192,7 @@ export default function App() {
     try {
       const res = await fetch("/api/v1/policy", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ mode }),
       });
       if (res.ok) setStatus(await res.json());
@@ -184,7 +204,10 @@ export default function App() {
   async function triggerFork(id: string) {
     setBusyAction(`fork-${id}`);
     try {
-      const res = await fetch(`/api/v1/machines/${id}/fork`, { method: "POST" });
+      const res = await fetch(`/api/v1/machines/${id}/fork`, {
+        method: "POST",
+        headers: authHeaders(),
+      });
       if (res.ok) {
         const data = await res.json();
         setSelectedCaseId(data.case_id);
@@ -201,7 +224,7 @@ export default function App() {
     try {
       await fetch(`/api/v1/machines/${id}/contain`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ reason: "Operator UI egress quarantine" }),
       });
       await refreshAll();
@@ -213,7 +236,10 @@ export default function App() {
   async function restoreVm(id: string) {
     setBusyAction(`restore-${id}`);
     try {
-      await fetch(`/api/v1/machines/${id}/restore`, { method: "POST" });
+      await fetch(`/api/v1/machines/${id}/restore`, {
+        method: "POST",
+        headers: authHeaders(),
+      });
       await refreshAll();
     } finally {
       setBusyAction(null);
@@ -221,7 +247,7 @@ export default function App() {
   }
 
   async function exportAuditJson() {
-    const res = await fetch("/api/v1/audit/export");
+    const res = await fetch("/api/v1/audit/export", { headers: authHeaders() });
     if (!res.ok) return;
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
@@ -245,6 +271,38 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#060911] text-slate-100 flex flex-col">
+      {authRequired && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center gap-2 text-emerald-300 font-semibold">
+              <Lock className="w-5 h-5" />
+              <span>shade Operator Authentication Required</span>
+            </div>
+            <p className="text-xs text-slate-400">
+              Enter your <code className="text-slate-200">SHADE_API_KEY</code> Bearer token to unlock
+              telemetry, Shadow-Fork triggers, and egress containment controls.
+            </p>
+            <input
+              type="password"
+              value={tokenInput}
+              onChange={(e) => setTokenInput(e.target.value)}
+              placeholder="Bearer token…"
+              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3.5 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
+            />
+            <button
+              onClick={() => {
+                const tok = tokenInput.trim();
+                sessionStorage.setItem("shade_api_key", tok);
+                setApiToken(tok);
+                setAuthRequired(false);
+              }}
+              className="w-full py-2 rounded-lg bg-emerald-500/20 text-emerald-200 border border-emerald-500/40 hover:bg-emerald-500/30 font-mono text-xs"
+            >
+              Authenticate Operator Session
+            </button>
+          </div>
+        </div>
+      )}
       {/* Top Privacy Guarantee Proof Strip */}
       <div className="bg-emerald-950/60 border-b border-emerald-500/25 px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2 text-emerald-300 font-medium">
@@ -652,18 +710,47 @@ export default function App() {
                   </div>
 
                   {/* Live Quarantine Sinkhole Counters */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                     {[
-                      { label: "Sinkhole / Blocked SYNs", val: activeCase.sinkhole_tcp_syns, color: "text-rose-300" },
-                      { label: "Unique Dst Ports", val: activeCase.sinkhole_unique_ports, color: "text-amber-300" },
-                      { label: "Fake DNS Queries", val: activeCase.sinkhole_dns_queries, color: "text-cyan-300" },
                       {
-                        label: "Shadow CPU / HLT",
+                        label: "TCP Handshakes / SYNs",
+                        val: `${activeCase.sinkhole_tcp_handshakes ?? 0} / ${activeCase.sinkhole_tcp_syns}`,
+                        color: "text-rose-300",
+                      },
+                      {
+                        label: "Bytes Trapped (0B L7)",
                         val:
-                          activeCase.shadow_cpu_mean !== null
-                            ? `${(activeCase.shadow_cpu_mean * 100).toFixed(0)}% / ${((activeCase.shadow_hlt_ratio ?? 0) * 100).toFixed(1)}%`
+                          activeCase.sinkhole_bytes_attempted >= 1024
+                            ? `${(activeCase.sinkhole_bytes_attempted / 1024).toFixed(1)} KB`
+                            : `${activeCase.sinkhole_bytes_attempted} B`,
+                        color: "text-amber-300",
+                      },
+                      {
+                        label: "Fake DNS / Ports",
+                        val: `${activeCase.sinkhole_dns_queries} / ${activeCase.sinkhole_unique_ports}`,
+                        color: "text-cyan-300",
+                      },
+                      {
+                        label: "Host Specialist P(Miner)",
+                        val:
+                          activeCase.shadow_host_miner_prob !== null &&
+                          activeCase.shadow_host_miner_prob !== undefined
+                            ? `${(activeCase.shadow_host_miner_prob * 100).toFixed(1)}%`
                             : "sampling…",
-                        color: "text-emerald-300",
+                        color:
+                          (activeCase.shadow_host_miner_prob ?? 0) >= 0.75
+                            ? "text-rose-300"
+                            : "text-emerald-300",
+                      },
+                      {
+                        label: "Shadow CPU / Exit",
+                        val:
+                          activeCase.early_exit_sec != null
+                            ? `Early ${activeCase.early_exit_sec}s`
+                            : activeCase.shadow_cpu_mean !== null
+                            ? `${(activeCase.shadow_cpu_mean * 100).toFixed(0)}% CPU`
+                            : "sampling…",
+                        color: "text-violet-300",
                       },
                     ].map((card) => (
                       <div
@@ -671,12 +758,19 @@ export default function App() {
                         className="rounded-lg bg-slate-950/70 border border-slate-800 p-3.5"
                       >
                         <div className="text-[11px] uppercase text-slate-500">{card.label}</div>
-                        <div className={`text-xl font-mono font-semibold mt-1 ${card.color}`}>
+                        <div className={`text-lg font-mono font-semibold mt-1 ${card.color}`}>
                           {card.val}
                         </div>
                       </div>
                     ))}
                   </div>
+
+                  {activeCaseOrigVm?.containment_diff && (
+                    <div className="rounded-lg bg-violet-950/30 border border-violet-500/35 px-4 py-2.5 text-xs font-mono text-violet-200 flex items-center gap-2">
+                      <Lock className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                      <span>Virtax Egress Diff: {activeCaseOrigVm.containment_diff}</span>
+                    </div>
+                  )}
 
                   {/* Verdict Banner & Forensic Point */}
                   <div

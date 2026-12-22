@@ -50,12 +50,13 @@ pub fn evaluate_early_exit(
     }
 
     let eff_ports = (s.unique_ports.len() as u64).max(s.max_window_unique_ports);
-    if eff_ports >= 25 || s.tcp_syns >= 40 || s.max_window_syn_ack_ratio >= 15.0 {
+    let scan_probes = s.tcp_syns.max(s.tcp_handshakes);
+    if eff_ports >= 25 || scan_probes >= 40 || s.max_window_syn_ack_ratio >= 15.0 {
         return Some((
             ShadowVerdict::ConfirmedAbuse,
             format!(
-                "Early-exit confirmed port scan at t={elapsed_sec}s: {} SYNs across {} unique ports (syn/ack={:.1})",
-                s.tcp_syns, eff_ports, s.max_window_syn_ack_ratio
+                "Early-exit confirmed port scan at t={elapsed_sec}s: {} SYN/handshakes across {} unique ports (syn/ack={:.1})",
+                scan_probes, eff_ports, s.max_window_syn_ack_ratio
             ),
         ));
     }
@@ -75,7 +76,10 @@ pub fn evaluate_early_exit(
         ThreatClass::Cryptominer => {
             if s.host_miner_probs.len() >= 2 {
                 let hm = mean_or(&s.host_miner_probs, 0.0);
-                let active_net = s.tcp_syns >= 1 || s.tcp_handshakes >= 1 || s.dns_queries >= 1;
+                let active_net = s.tcp_syns >= 1
+                    || s.tcp_handshakes >= 1
+                    || s.dns_queries >= 1
+                    || s.bytes_attempted > 0;
                 if hm >= 0.80 || (hm >= 0.55 && active_net) {
                     let cpu_mean = mean_or(&s.cpu_samples, 0.0);
                     let hlt_mean = mean_or(&s.hlt_samples, 1.0);
@@ -130,16 +134,18 @@ pub fn evaluate_shadow_verdict(
     let hlt_mean = mean_or(&s.hlt_samples, 1.0);
     let llc_mean = mean_or(&s.llc_miss_samples, 0.0);
     let host_miner_mean = mean_or(&s.host_miner_probs, 0.0);
-    let active_net_probes = s.tcp_syns + s.tcp_handshakes + s.dns_queries;
+    let active_net_probes =
+        s.tcp_syns + s.tcp_handshakes + s.dns_queries + u64::from(s.bytes_attempted > 0);
 
     // 1. High-signal cross-class confirmations first (e.g., drift/anomaly escalation)
     let eff_ports = (s.unique_ports.len() as u64).max(s.max_window_unique_ports);
-    if eff_ports >= 15 || s.tcp_syns >= 25 || s.max_window_syn_ack_ratio >= 10.0 {
+    let scan_probes = s.tcp_syns.max(s.tcp_handshakes);
+    if eff_ports >= 15 || scan_probes >= 25 || s.max_window_syn_ack_ratio >= 10.0 {
         return (
             ShadowVerdict::ConfirmedAbuse,
             format!(
-                "Confirmed port scan in quarantine: {} SYN attempts across {} unique ports (syn/ack={:.1})",
-                s.tcp_syns, eff_ports, s.max_window_syn_ack_ratio
+                "Confirmed port scan in quarantine: {} SYN/handshakes across {} unique ports (syn/ack={:.1})",
+                scan_probes, eff_ports, s.max_window_syn_ack_ratio
             ),
         );
     }

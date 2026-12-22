@@ -152,7 +152,10 @@ async fn run_verify(State(state): State<AppState>) -> impl IntoResponse {
         VerifyCheck {
             name: "Hardware PMU Telemetry Mode".into(),
             passed: true,
-            detail: format!("mode={} (automatic no-PMU fallback supported)", status.pmu_mode),
+            detail: format!(
+                "mode={} (automatic no-PMU fallback supported)",
+                status.pmu_mode
+            ),
         },
     ];
 
@@ -446,23 +449,19 @@ mod tests {
             None,
         );
         let (tx, _) = broadcast::channel(16);
-        let state = AppState::new(
-            db,
-            mock,
-            clf,
-            orch,
-            cont,
-            tx,
-            PolicyMode::Observe,
-            true,
-        );
+        let state = AppState::new(db, mock, clf, orch, cont, tx, PolicyMode::Observe, true);
         let auth = AuthConfig::new(Some("op-secret".into()), Some("ingest-secret".into()));
         let app = build_router(state, auth, &["http://127.0.0.1:8080".into()]);
 
         // 1. Public health endpoint succeeds without token
         let res = app
             .clone()
-            .oneshot(Request::builder().uri("/api/v1/health").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
@@ -470,7 +469,12 @@ mod tests {
         // 2. Operator endpoint rejects unauthenticated & ingest token
         let res = app
             .clone()
-            .oneshot(Request::builder().uri("/api/v1/status").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);

@@ -3,19 +3,23 @@ set -euo pipefail
 
 # demo/run-demo.sh — One-Command Reproducible Virtax Holiday Hackathon Demo
 #
-# Launches 5 Virtax microVMs from a shared base template Point:
-#   - benign-web    (stays GREEN)
-#   - benign-build  (real gcc -O2 compilation hard negative — stays GREEN!)
-#   - sim-miner     (real xmrig RandomX + local mock Stratum -> AMBER -> Shadow-Fork -> CONTAINED)
-#   - sim-scanner   (real nmap SYN sweep -> RFC-5737 blackhole -> AMBER -> Shadow-Fork -> CONTAINED)
-#   - sim-c2-beacon (jittered periodic C2 + NXDOMAIN -> AMBER -> Shadow-Fork -> CONTAINED)
+# Launches 6 Virtax microVMs from ONE shared base template Point:
+#   - demo-benign-web      (bursty HTTP — stays GREEN)
+#   - demo-benign-build    (real gcc -O2 compilation hard negative — stays GREEN!)
+#   - demo-benign-ai       (real llama.cpp SmolLM2-135M Q4 — stays GREEN, even on manual `fork`!)
+#   - demo-ai-agent-pwned  (SIGNATURE BOXD CASE: legitimate llama.cpp AI agent stays GREEN 25s,
+#                           then gets prompt-injected -> sibling drift -> transparent sinkhole
+#                           early-exit detonation -> surgical egress containment WITHOUT killing VM!)
+#   - demo-sim-miner       (real xmrig RandomX + local mock Stratum -> Shadow-Fork -> CONTAINED)
+#   - demo-sim-scanner     (real nmap SYN sweep -> RFC-5737 blackhole -> 4s early-exit -> CONTAINED)
 #
 # Usage:
-#   bash demo/run-demo.sh             # Start stack + demo fleet
+#   bash demo/run-demo.sh             # Start hardened stack + demo fleet
 #   bash demo/run-demo.sh --cleanup   # Stop & remove all demo VMs/disks/points/processes
 
 SHADE_URL="${SHADE_URL:-http://127.0.0.1:8480}"
-SHADE_LISTEN="${SHADE_LISTEN:-0.0.0.0:8480}"
+SHADE_LISTEN="${SHADE_LISTEN:-127.0.0.1:8480}"
+SINKHOLE_IP="${SHADE_SINKHOLE_IP:-198.18.254.1}"
 DEMO_NET_NAME="shade-demo-prod"
 DEMO_MOCK_IP="10.64.201.2"
 
@@ -52,17 +56,16 @@ fi
 
 BASE_DISK=$(vx disk list --json | jq -r '(.disks // .)[] | select(.name == "shade-workloads-base") | .id' | head -n 1)
 if [ -z "$BASE_DISK" ]; then
-  echo "ERROR: Virtax disk 'shade-workloads-base' not found. Run ml/collect.sh or provision base disk first." >&2
+  echo "ERROR: Virtax disk 'shade-workloads-base' not found. Provision base disk first." >&2
   exit 1
 fi
 
-# Clean prior demo VMs cleanly
 for mid in $(vx machine list --json | jq -r '(.machines // .)[] | select(.name | startswith("demo-") or startswith("shade-shadow-")) | .id'); do
   vx machine stop "$mid" --force --wait >/dev/null 2>&1 || true
   vx machine remove "$mid" --disks all >/dev/null 2>&1 || true
 done
 
-echo "=== 2. Starting shade-controller, shade-sinkhole, and shade-agent ==="
+echo "=== 2. Starting authenticated shade-controller, transparent shade-sinkhole, and embedded shade-agent ==="
 pkill -f "shade-agent.*--controller-url" 2>/dev/null || true
 pkill -f "shade-sinkhole.*--controller-url" 2>/dev/null || true
 pkill -f "shade-controller.*--listen" 2>/dev/null || true
@@ -71,11 +74,25 @@ sleep 1
 mkdir -p /tmp/shade-demo
 rm -f /tmp/shade-demo/shade.db*
 
+# Ephemeral per-run Bearer tokens (mode 0600, never committed)
+SHADE_API_KEY="${SHADE_API_KEY:-$(openssl rand -hex 16)}"
+SHADE_INGEST_KEY="${SHADE_INGEST_KEY:-$(openssl rand -hex 16)}"
+umask 077
+cat > /tmp/shade-demo/demo.env <<EOF
+export SHADE_URL="${SHADE_URL}"
+export SHADE_API_KEY="${SHADE_API_KEY}"
+EOF
+chmod 0600 /tmp/shade-demo/demo.env
+umask 022
+
 RUST_LOG=info,shade=debug ./target/release/shade-controller \
   --listen "$SHADE_LISTEN" \
   --db-path /tmp/shade-demo/shade.db \
   --models-dir models \
   --policy auto_contain \
+  --api-key "$SHADE_API_KEY" \
+  --ingest-key "$SHADE_INGEST_KEY" \
+  --sinkhole-cidr "${SINKHOLE_IP}/32" \
   --observe-sec 20 \
   > /tmp/shade-demo/controller.log 2>&1 &
 
@@ -83,18 +100,26 @@ sleep 2
 
 RUST_LOG=info ./target/release/shade-sinkhole \
   --controller-url "$SHADE_URL" \
-  --bind-ip 127.0.0.1 \
+  --ingest-key "$SHADE_INGEST_KEY" \
+  --bind-ip "$SINKHOLE_IP" \
   --dns-port 5353 \
+  --tarpit-catchall-port 19443 \
   > /tmp/shade-demo/sinkhole.log 2>&1 &
 
+sleep 1
+
+# Single-binary embedded eBPF (PERCPU_HASH + rate-limited FLOW_SAMPLES + shadow-only DNAT)
 RUST_LOG=info ./target/release/shade-agent \
   --controller-url "$SHADE_URL" \
-  --ebpf-obj crates/shade-ebpf/target/shade_ebpf.o \
+  --ingest-key "$SHADE_INGEST_KEY" \
+  --sinkhole-ip "$SINKHOLE_IP" \
+  --sinkhole-dns-port 5353 \
+  --sinkhole-tcp-port 19443 \
   > /tmp/shade-demo/agent.log 2>&1 &
 
 sleep 2
-./target/release/shade-ctl --url "$SHADE_URL" policy set observe --label tier=infra >/dev/null
-./target/release/shade-ctl --url "$SHADE_URL" status
+./target/release/shade-ctl --url "$SHADE_URL" --api-key "$SHADE_API_KEY" policy set observe --label tier=infra >/dev/null
+./target/release/shade-ctl --url "$SHADE_URL" --api-key "$SHADE_API_KEY" verify
 
 echo "=== 3. Booting local mock-hub & capturing shared template Point ==="
 HUB_DISK=$(vx disk copy "$BASE_DISK" --name demo-hub-disk --json | jq -r .id)
@@ -106,7 +131,6 @@ HUB_VM=$(vx machine create "$HUB_DISK" --name demo-mock-hub --cpus 2 --memory 51
   --env WORKLOAD=mock-hub --wait --json -- /opt/shade-workloads/runner.sh mock-hub | jq -r .id)
 echo "  demo-mock-hub: $HUB_VM ($DEMO_MOCK_IP)"
 
-# Boot a standby template VM and capture a shared Virtax Point so all 5 demo VMs share source_point_id!
 TPL_DISK=$(vx disk copy "$BASE_DISK" --name demo-tpl-disk --json | jq -r .id)
 vx disk wait "$TPL_DISK" >/dev/null
 TPL_VM=$(vx machine create "$TPL_DISK" --name demo-tpl-seed --cpus 2 --memory 1G \
@@ -122,6 +146,7 @@ spawn_demo_vm() {
   local name="$1"
   local workload="$2"
   local tier_label="$3"
+  local extra_env="${4:-}"
   local dsk
   dsk=$(vx disk copy "$TPL_BOOT" --name "demo-d-${name}" --json | jq -r .id)
   vx disk wait "$dsk" >/dev/null
@@ -131,23 +156,24 @@ spawn_demo_vm() {
     --label "tier=${tier_label}" \
     --label "demo.workload=${workload}" \
     --wait --json | jq -r .id)
-  # Start workload inside the forked template VM (simulating tenant/compromised command execution)
-  vx machine exec "$mid" -- sh -c "MOCK_HOST=${DEMO_MOCK_IP} THREADS=2 nohup /opt/shade-workloads/runner.sh ${workload} >/tmp/wl.log 2>&1 &" >/dev/null 2>&1 || true
+  vx machine exec "$mid" -- sh -c "MOCK_HOST=${DEMO_MOCK_IP} THREADS=2 ${extra_env} nohup /opt/shade-workloads/runner.sh ${workload} >/tmp/wl.log 2>&1 &" >/dev/null 2>&1 || true
   echo "  Spawned ${name} (${mid}) from shared Point ${TPL_POINT} [workload=${workload}]"
 }
 
-echo "=== 4. Forking 5 tenant microVMs from shared Point (${TPL_POINT}) ==="
-spawn_demo_vm demo-benign-web   benign-web    enterprise
-spawn_demo_vm demo-benign-build benign-build  enterprise
-spawn_demo_vm demo-sim-miner    sim-miner     free
-spawn_demo_vm demo-sim-scanner  sim-scanner   free
-spawn_demo_vm demo-sim-c2       sim-c2-beacon free
+echo "=== 4. Forking 6 tenant microVMs from shared Point (${TPL_POINT}) ==="
+spawn_demo_vm demo-benign-web     benign-web         enterprise
+spawn_demo_vm demo-benign-build   benign-build       enterprise
+spawn_demo_vm demo-benign-ai      benign-ai-cpu      enterprise
+spawn_demo_vm demo-ai-agent-pwned sim-ai-agent-pwned free "INJECT_DELAY_SEC=25"
+spawn_demo_vm demo-sim-miner      sim-miner          free
+spawn_demo_vm demo-sim-scanner    sim-scanner        free
 
 echo ""
 echo "========================================================================"
-echo "  SHADE LIVE DEMO RUNNING"
+echo "  SHADE LIVE DEMO RUNNING (Authenticated + Transparent Quarantine Sinkhole)"
 echo "  Operator Dashboard : ${SHADE_URL}"
-echo "  CLI Watch          : watch -n 3 ./target/release/shade-ctl --url ${SHADE_URL} machines"
-echo "  Shadow-Fork Cases  : ./target/release/shade-ctl --url ${SHADE_URL} cases"
+echo "  Load CLI Auth      : source /tmp/shade-demo/demo.env"
+echo "  CLI Watch          : watch -n 3 ./target/release/shade-ctl machines"
+echo "  Shadow-Fork Cases  : ./target/release/shade-ctl cases"
 echo "  Cleanup            : bash demo/run-demo.sh --cleanup"
 echo "========================================================================"

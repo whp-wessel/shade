@@ -10,6 +10,7 @@
 - [x] **Phase 6 — Embedded Operator Web UI (`ui/`) & Reproducible Live Demo (`demo/`)**
 - [x] **Phase 7 — Benchmarks, 30-Min Soak Test, Packaging & Submission Deliverables**
 - [x] **Phase 8 — World-Class Classifier Optimization (25 Iterations + Red-Team Audit + One-Shot Locked Test)**
+- [x] **Phase 9 — Production Hardening, Transparent Zero-Payload Sinkhole, `v4c_31` ML Polish & Upstream Virtax Merge-Readiness**
 
 ---
 
@@ -64,3 +65,27 @@
   - Unseen Stealth Holdout (`110` windows): **`99.1%`** exact recall (PMU & No-PMU); No-PMU-Safe IsoForest OOD AUROC **`0.9687`**.
   - Public Locked Test: `CIC-IDS2017` `0.8985` F1, `CTU-13` `0.8232` F1, `DI-Crypto` `80%` exact / `100%` any-abuse, unseen `UNSW-NB15` `0.3132` F1.
 - **Live End-to-End Virtax Re-Verification (`demo/run-demo.sh` + real `llama.cpp`):** `demo-benign-ai` (`99.4% benign`), `demo-benign-build` (`99.5% benign`), and `demo-benign-web` (`99.9% benign`) stayed `GREEN`; `demo-sim-miner` (`100.0%`), `demo-sim-scanner` (`99.9%`), and `demo-sim-c2` (`99.6%`) were Shadow-Fork confirmed (`109–288 ms` capture, `94–148 ms` boot) and contained with `0 B` guest RAM/disk/L7 inspection and `0` leftover VMs/Points.
+
+
+### Phase 9 — Production Hardening, Transparent Sinkhole & Upstream Merge-Readiness — Completed (2026-12-22)
+- **Embeddable `shade-core` Crate & Security Hardening (`f7b2d9c`):**
+  - Extracted zero-dependency `crates/shade-core` (`TwoHeadClassifier` with `.json.gz`/`.json` loading, `SiblingNormalizer`, `verdict.rs` ML-backed Shadow-Fork verdict & early-exit engine, `policy.rs` class-specific surgical Virtax egress profiles + `Before → After` diffs, `traits.rs`).
+  - Fixed `llama.cpp` Shadow-Fork false-conviction bug (`verdict.rs` uses trained `model_host_{pmu,nopmu}` specialist instead of crude `cpu_mean >= 0.78`).
+  - Added constant-time Bearer auth (`SHADE_API_KEY` + `SHADE_INGEST_KEY`), explicit `--cors-origins`, default `127.0.0.1:8080` bind, `parking_lot` locks, `spawn_blocking` SQLite WAL (`egress_snapshots_v2`), per-worker `ShadowGuardrails`, dead-VM TTL reaper (`> 60s`), guaranteed CoW `copied_disk` cleanup on boot error/timeout, multi-NIC containment/restore, and `shade-ctl verify`.
+- **Transparent Zero-Payload Quarantine Sinkhole & Lock-Free eBPF (`b6a5c2b`):**
+  - Upgraded `shade_ebpf.c` to lock-free `BPF_MAP_TYPE_PERCPU_HASH` (`IFACE_STATS`, `KVM_STATS`, `IFACE_RL`) and per-VM rate-limited `FLOW_SAMPLES` ringbuf + isolated 1024-flow table in `window.rs` (eliminates global 65k LRU scan & cross-tenant eviction DoS).
+  - Added shadow-only transparent eBPF DNAT (`shade_shadow_dnat_ingress` + `shade_shadow_dnat_egress` via `SHADOW_NAT` pinned map + local `shade-sk0`/`shade-sk1` veth at `198.18.254.1/32`). Production TAPs remain 100% passive `TCX_NEXT`; shadow clones remain fail-closed `Allow(198.18.254.1/32) + Deny(0.0.0.0/0)` with zero host `nftables` mutation.
+  - Embedded multi-arch `shade_ebpf.o` into single-binary `shade-agent` (`build.rs`), fixed deterministic network-byte-order `VIRTAX_TAPS` IPv4 decoding, cleaned `/proc/<pid>/io`, and fixed first-tick `cpu_util = 0.0` cold-start priming bias in `compute.rs` + `main.rs`.
+- **ML `v4c_31` Polish & Compact `.json.gz` Models:**
+  - Added active-outbound gating (`v4c_31`) + `benign-idle-os` dev runs; shrunk `models/` from **`7.8 MB` → `1.6 MB`** (`.json.gz`), verified Python↔Rust parity `max_diff = 1.15e-7`.
+  - One-shot fresh `virtax_v2_holdout.csv` (186 unseen benign windows incl. `benign-idle` & `benign-idle-os`): **`0.00%` Benign FPR (0/186)**, **`0.0%` VM False-Fork FPR**.
+  - Original `virtax_locked_test.csv` (540 unseen windows / 24 VMs): PMU Macro F1 **`0.9905`**, No-PMU Macro F1 **`0.9887`**, Benign FPR **`0.73%`**, **VM False-Fork FPR = `0.0%` (0/12 on BOTH PMU & No-PMU)**, **VM Abuse TPR = `100.0%` (12/12)**, Stealth Holdout **`100.0%` PMU exact recall (110/110)**.
+- **Flagship Demo, UI, RFC & Live Bare-Metal Verification:**
+  - Authored [docs/UPSTREAM_INTEGRATION.md](file:///Users/wessel/shade/docs/UPSTREAM_INTEGRATION.md), updated React UI (`ui/dist` with auth modal, `?token=` SSE, transparent sinkhole counters, egress diffs), `deploy/install.sh`, `demo/run-demo.sh` (6 VMs incl. Prompt-Injected AI Agent `demo-ai-agent-pwned`), and `demo/VIDEO_SCRIPT.md`.
+  - Live bare-metal verification on `fleet-cairn`:
+    - `demo-benign-web` (`99.8%`), `demo-benign-build` (`99.1%`), `demo-benign-ai` real `llama.cpp` (`99.2%`) all stayed `GREEN`.
+    - Manual `shade-ctl fork demo-benign-ai` (`llama.cpp`, `87.2%` CPU): **`model_host = 0.63%`** → **`FALSE_POSITIVE_CLEARED`**.
+    - `demo-sim-scanner`: early-exit `CONFIRMED_ABUSE` at **`t = 4s`** (`6,691` handshakes / `595` ports) → Contained.
+    - `demo-ai-agent-pwned`: `GREEN` during `llama.cpp` → post-injection early-exit `CONFIRMED_ABUSE` at **`t = 7s`** (`2` handshakes + `1` DNS, **`689 KB` trapped**, `0 B` L7) → Contained → 1-click Restored.
+    - `demo-sim-miner` (`XMRig`): early-exit `CONFIRMED_ABUSE` at **`t = 15s`** (**`model_host = 82.2%`**, `CPU 99.4%`, `HLT 0.00%`) → Contained.
+    - `shade-ctl verify` **6/6 PASS** (`44.0 µs/window`), unauthenticated `/api/v1/status` **`HTTP 401`**, `live_virtax_quarantine_escape_test` **`DNS=BLOCKED HTTPS=BLOCKED PROD=BLOCKED`**, static privacy audit PASS, 26/26 `--release` tests PASS, `0` leftover VMs/Points.

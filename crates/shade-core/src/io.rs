@@ -35,8 +35,9 @@ pub fn read_json_or_gz<P: AsRef<Path>>(path: P, label: &str) -> Result<String> {
         }
     };
 
-    let bytes = std::fs::read(&effective)
-        .map_err(|e| ShadeError::Classifier(format!("read {label} {}: {e}", effective.display())))?;
+    let bytes = std::fs::read(&effective).map_err(|e| {
+        ShadeError::Classifier(format!("read {label} {}: {e}", effective.display()))
+    })?;
 
     let is_gzip = bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
     if is_gzip {

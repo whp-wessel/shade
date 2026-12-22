@@ -49,7 +49,7 @@ impl ComputeCollector {
         let (read_blk, write_blk) = read_proc_block_io(vmm_pid).unwrap_or((0, 0));
         let rss_bytes = read_proc_rss_bytes(vmm_pid).unwrap_or(0);
 
-        let sample = if let Some(prev) = self.prev.get(&vmm_pid) {
+        let sample = self.prev.get(&vmm_pid).map(|prev| {
             let dt = now.duration_since(prev.ts).as_secs_f64().max(0.05);
             let d_ticks = cpu_ticks.saturating_sub(prev.cpu_ticks) as f64;
             let vcpus = vcpu_count.max(1) as f64;
@@ -65,9 +65,7 @@ impl ComputeCollector {
                 disk_write_bps,
                 rss_growth_bps,
             }
-        } else {
-            ComputeSample::default()
-        };
+        });
 
         self.prev.insert(
             vmm_pid,
@@ -79,7 +77,7 @@ impl ComputeCollector {
                 ts: now,
             },
         );
-        Some(sample)
+        sample
     }
 
     pub fn prune_dead(&mut self, active_pids: &[u32]) {

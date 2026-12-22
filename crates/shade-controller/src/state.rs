@@ -95,7 +95,11 @@ impl AppState {
                 ticker.tick().await;
                 let pruned = state.prune_stale_machines(max_stale_sec);
                 if pruned > 0 {
-                    tracing::info!(pruned, max_stale_sec, "pruned stale/destroyed VMs from state");
+                    tracing::info!(
+                        pruned,
+                        max_stale_sec,
+                        "pruned stale/destroyed VMs from state"
+                    );
                     let _ = state
                         .stream_tx
                         .send(StreamEvent::Status(state.cluster_status()));
@@ -614,10 +618,31 @@ mod tests {
             TwoHeadClassifier::load_from_dir(Path::new("/nonexistent")).unwrap(),
         ));
         let guard = ShadowGuardrails::new(GuardrailConfig::default());
-        let orch = ShadowOrchestrator::new(mock.clone(), db.clone(), guard, clf.clone(), None, Arc::new(|_| {}));
-        let cont = ContainmentEngine::new(mock.clone(), db.clone(), ContainmentProfileConfig::default(), None);
+        let orch = ShadowOrchestrator::new(
+            mock.clone(),
+            db.clone(),
+            guard,
+            clf.clone(),
+            None,
+            Arc::new(|_| {}),
+        );
+        let cont = ContainmentEngine::new(
+            mock.clone(),
+            db.clone(),
+            ContainmentProfileConfig::default(),
+            None,
+        );
         let (tx, _) = broadcast::channel(32);
-        let state = AppState::new(db, mock, clf.clone(), orch, cont, tx, PolicyMode::Observe, false);
+        let state = AppState::new(
+            db,
+            mock,
+            clf.clone(),
+            orch,
+            cont,
+            tx,
+            PolicyMode::Observe,
+            false,
+        );
 
         let old_ts = Utc::now() - ChronoDuration::seconds(120);
         let batch = FeatureIngestBatch {

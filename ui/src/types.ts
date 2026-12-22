@@ -27,6 +27,8 @@ export interface ClusterStatus {
   max_concurrent_shadows: number;
   contained_machines: number;
   pmu_mode: string;
+  auth_enabled?: boolean;
+  transparent_sinkhole_cidr?: string | null;
   privacy: PrivacyCounters;
   uptime_sec: number;
 }
@@ -88,6 +90,7 @@ export interface MachineView {
   cpu_sparkline: number[];
   net_sparkline: number[];
   is_contained: boolean;
+  containment_diff?: string | null;
   forensic_point_id: string | null;
   active_case_id: string | null;
   last_seen: string;
@@ -121,10 +124,13 @@ export interface ShadowCase {
   observe_duration_sec: number;
   sinkhole_dns_queries: number;
   sinkhole_tcp_syns: number;
+  sinkhole_tcp_handshakes?: number;
   sinkhole_unique_ports: number;
   sinkhole_bytes_attempted: number;
   shadow_cpu_mean: number | null;
   shadow_hlt_ratio: number | null;
+  shadow_host_miner_prob?: number | null;
+  early_exit_sec?: number | null;
   containment_applied: boolean;
   verdict_details: string | null;
   trigger_attributions: FeatureAttribution[];

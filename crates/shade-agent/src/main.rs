@@ -309,14 +309,19 @@ async fn main() -> anyhow::Result<()> {
                 tick_ebpf.kvm_ept_npf_exits = kvm.ept_npf_exits;
             }
 
-            let compute_sample = if vm.vmm_pid != 0 {
-                compute.sample(vm.vmm_pid, vm.vcpu_count).unwrap_or_default()
+            let pmu_sample = if vm.vmm_pid != 0 {
+                pmu.sample(vm.vmm_pid)
             } else {
                 Default::default()
             };
 
-            let pmu_sample = if vm.vmm_pid != 0 {
-                pmu.sample(vm.vmm_pid)
+            let compute_sample = if vm.vmm_pid != 0 {
+                match compute.sample(vm.vmm_pid, vm.vcpu_count) {
+                    Some(s) => s,
+                    // First priming tick for a brand-new VMM PID: baseline compute + PMU FDs
+                    // without polluting the 10s rolling window with a synthetic cpu_util=0.0 spike!
+                    None => continue,
+                }
             } else {
                 Default::default()
             };

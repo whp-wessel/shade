@@ -2,6 +2,8 @@
 /crates/shade-ebpf/target
 /ui/node_modules
 /ui/dist
+/ui/tsconfig.tsbuildinfo
+repomix-output.md
 /ml/data/*.csv
 /ml/.venv
 *.db

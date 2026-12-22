@@ -103,7 +103,11 @@ async fn main() -> anyhow::Result<()> {
                 println!("  Policy Mode     : {}", st.policy_mode.as_str());
                 println!(
                     "  API Auth        : {}",
-                    if st.auth_enabled { "ENABLED (Bearer)" } else { "disabled (dev)" }
+                    if st.auth_enabled {
+                        "ENABLED (Bearer)"
+                    } else {
+                        "disabled (dev)"
+                    }
                 );
                 println!(
                     "  Sinkhole Mode   : {}",
@@ -196,7 +200,15 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 println!(
                     "{:<18} {:<18} {:<11} {:<20} {:<7} {:<7} {:<6} {:<6} {:<8}",
-                    "CASE ID", "MACHINE", "PHASE", "VERDICT", "PT(ms)", "BT(ms)", "SYNs", "HSHK", "BYTES"
+                    "CASE ID",
+                    "MACHINE",
+                    "PHASE",
+                    "VERDICT",
+                    "PT(ms)",
+                    "BT(ms)",
+                    "SYNs",
+                    "HSHK",
+                    "BYTES"
                 );
                 for c in list {
                     println!(
@@ -219,13 +231,15 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Command::Fork { machine_id } => {
-            let resp: ForkTriggerResponse =
-                authed(http.post(format!("{base}/api/v1/machines/{machine_id}/fork")), key)
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?;
+            let resp: ForkTriggerResponse = authed(
+                http.post(format!("{base}/api/v1/machines/{machine_id}/fork")),
+                key,
+            )
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else {
