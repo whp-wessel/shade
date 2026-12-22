@@ -27,7 +27,7 @@ check:
 # Static privacy & secret hygiene audit
 privacy-audit:
     ! grep -rnE "MachineHandle::exec|MachineHandle::fs|/proc/.*/mem|process_vm_readv" crates/shade-agent crates/shade-ebpf
-    ! grep -rnE "VIRTAX_API_KEY=|vx_live_|vx_secret_|BEGIN PRIVATE KEY" . --exclude-dir=.git --exclude-dir=target --exclude-dir=node_modules
+    ! git grep -nE "VIRTAX_API_KEY=[\"']?[A-Za-z0-9_-]{8,}|vx_(live|secret)_[A-Za-z0-9]{8,}|BEGIN [A-Z ]*PRIVATE KEY"
 
 # Run live Virtax integration tests (requires VIRTAX_API and VIRTAX_API_KEY)
 test-live:
