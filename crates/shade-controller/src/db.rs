@@ -112,25 +112,6 @@ impl ShadeDb {
         )
         .map_err(|e| ShadeError::Storage(format!("migrate schema: {e}")))?;
 
-        // One-time transparent migration from legacy single-NIC `egress_snapshots` table if present
-        let has_legacy: bool = conn
-            .query_row(
-                "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type='table' AND name='egress_snapshots'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or(false);
-        if has_legacy {
-            let _ = conn.execute_batch(
-                r#"
-                INSERT OR IGNORE INTO egress_snapshots_v2
-                    (machine_id, net_name, prior_policy_json, contained_policy_json, forensic_point_id, case_id, contained_at, restored_at)
-                SELECT machine_id, net_name, prior_policy_json, contained_policy_json, forensic_point_id, case_id, contained_at, restored_at
-                FROM egress_snapshots;
-                "#,
-            );
-        }
-
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -424,52 +405,9 @@ impl ShadeDb {
             )
             .map_err(|e| ShadeError::Storage(e.to_string()))?;
         let rows = stmt
-            .query_map(params![machine_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                    r.get::<_, Option<String>>(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                    r.get::<_, String>(8)?,
-                    r.get::<_, Option<String>>(9)?,
-                ))
-            })
+            .query_map(params![machine_id], read_egress_snapshot_raw_row)
             .map_err(|e| ShadeError::Storage(e.to_string()))?;
-
-        let mut out = Vec::new();
-        for row in rows {
-            let (mid, net_name, prior_s, cont_s, profile, diff, pt, cid, cont_at, rest_at) =
-                row.map_err(|e| ShadeError::Storage(e.to_string()))?;
-            let prior_policy: EgressPolicy =
-                serde_json::from_str(&prior_s).map_err(|e| ShadeError::Storage(e.to_string()))?;
-            let contained_policy: EgressPolicy =
-                serde_json::from_str(&cont_s).map_err(|e| ShadeError::Storage(e.to_string()))?;
-            let contained_at = DateTime::parse_from_rfc3339(&cont_at)
-                .map_err(|e| ShadeError::Storage(e.to_string()))?
-                .with_timezone(&Utc);
-            let restored_at = rest_at
-                .map(|s| DateTime::parse_from_rfc3339(&s).map(|dt| dt.with_timezone(&Utc)))
-                .transpose()
-                .map_err(|e| ShadeError::Storage(e.to_string()))?;
-
-            out.push(EgressSnapshot {
-                machine_id: mid,
-                net_name,
-                prior_policy,
-                contained_policy,
-                profile_name: profile,
-                egress_diff: diff,
-                forensic_point_id: pt,
-                case_id: cid,
-                contained_at,
-                restored_at,
-            });
-        }
-        Ok(out)
+        collect_egress_snapshot_rows(rows)
     }
 
     pub async fn get_active_egress_snapshots_async(
@@ -480,11 +418,19 @@ impl ShadeDb {
             .await
     }
 
-    pub fn get_active_egress_snapshot(&self, machine_id: &str) -> Result<Option<EgressSnapshot>> {
-        Ok(self
-            .get_active_egress_snapshots(machine_id)?
-            .into_iter()
-            .next())
+    /// Return ALL active (unrestored) egress snapshots across the cluster (for startup cache hydration).
+    pub fn list_all_active_egress_snapshots(&self) -> Result<Vec<EgressSnapshot>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT machine_id, net_name, prior_policy_json, contained_policy_json, profile_name, egress_diff, forensic_point_id, case_id, contained_at, restored_at
+                 FROM egress_snapshots_v2 WHERE restored_at IS NULL ORDER BY machine_id ASC, net_name ASC",
+            )
+            .map_err(|e| ShadeError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], read_egress_snapshot_raw_row)
+            .map_err(|e| ShadeError::Storage(e.to_string()))?;
+        collect_egress_snapshot_rows(rows)
     }
 
     pub fn mark_egress_restored(&self, machine_id: &str) -> Result<()> {
@@ -591,6 +537,69 @@ impl CaseStore for ShadeDb {
     async fn insert_sinkhole_events_batch(&self, events: Vec<SinkholeEvent>) -> Result<()> {
         self.insert_sinkhole_events_batch_async(events).await
     }
+}
+
+type RawEgressRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+);
+
+fn read_egress_snapshot_raw_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawEgressRow> {
+    Ok((
+        r.get::<_, String>(0)?,
+        r.get::<_, String>(1)?,
+        r.get::<_, String>(2)?,
+        r.get::<_, String>(3)?,
+        r.get::<_, Option<String>>(4)?,
+        r.get::<_, Option<String>>(5)?,
+        r.get::<_, Option<String>>(6)?,
+        r.get::<_, Option<String>>(7)?,
+        r.get::<_, String>(8)?,
+        r.get::<_, Option<String>>(9)?,
+    ))
+}
+
+fn collect_egress_snapshot_rows(
+    rows: impl Iterator<Item = rusqlite::Result<RawEgressRow>>,
+) -> Result<Vec<EgressSnapshot>> {
+    let mut out = Vec::new();
+    for row in rows {
+        let (mid, net_name, prior_s, cont_s, profile, diff, pt, cid, cont_at, rest_at) =
+            row.map_err(|e| ShadeError::Storage(e.to_string()))?;
+        let prior_policy: EgressPolicy =
+            serde_json::from_str(&prior_s).map_err(|e| ShadeError::Storage(e.to_string()))?;
+        let contained_policy: EgressPolicy =
+            serde_json::from_str(&cont_s).map_err(|e| ShadeError::Storage(e.to_string()))?;
+        let contained_at = DateTime::parse_from_rfc3339(&cont_at)
+            .map_err(|e| ShadeError::Storage(e.to_string()))?
+            .with_timezone(&Utc);
+        let restored_at = rest_at
+            .map(|s| DateTime::parse_from_rfc3339(&s).map(|dt| dt.with_timezone(&Utc)))
+            .transpose()
+            .map_err(|e| ShadeError::Storage(e.to_string()))?;
+
+        out.push(EgressSnapshot {
+            machine_id: mid,
+            net_name,
+            prior_policy,
+            contained_policy,
+            profile_name: profile,
+            egress_diff: diff,
+            forensic_point_id: pt,
+            case_id: cid,
+            contained_at,
+            restored_at,
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

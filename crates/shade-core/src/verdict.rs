@@ -244,20 +244,20 @@ pub fn evaluate_shadow_verdict(
             }
         }
         ThreatClass::NetScanner => {
-            if eff_ports >= 10 || s.tcp_syns >= 15 || s.max_window_syn_ack_ratio >= 8.0 {
+            if eff_ports >= 10 || scan_probes >= 15 || s.max_window_syn_ack_ratio >= 8.0 {
                 (
                     ShadowVerdict::ConfirmedAbuse,
                     format!(
-                        "Confirmed net_scanner in quarantine: {} SYNs targeting {} unique ports (syn/ack={:.1})",
-                        s.tcp_syns, eff_ports, s.max_window_syn_ack_ratio
+                        "Confirmed net_scanner in quarantine: {} SYN/handshakes targeting {} unique ports (syn/ack={:.1})",
+                        scan_probes, eff_ports, s.max_window_syn_ack_ratio
                     ),
                 )
             } else {
                 (
                     ShadowVerdict::FalsePositiveCleared,
                     format!(
-                        "Cleared in quarantine: only {} SYNs / {} ports observed",
-                        s.tcp_syns, eff_ports
+                        "Cleared in quarantine: only {} SYN/handshakes / {} ports observed",
+                        scan_probes, eff_ports
                     ),
                 )
             }
@@ -285,7 +285,7 @@ pub fn evaluate_shadow_verdict(
         ThreatClass::DataExfil => {
             if s.bytes_attempted >= 32_768
                 || (s.tcp_handshakes >= 1 && s.bytes_attempted >= 8_192)
-                || s.tcp_syns >= 3
+                || s.tcp_syns.max(s.tcp_handshakes) >= 3
             {
                 (
                     ShadowVerdict::ConfirmedAbuse,
@@ -454,6 +454,21 @@ mod tests {
         assert_eq!(
             s.bytes_attempted, 100_000,
             "bytes_attempted must not double-count across TCX + sinkhole"
+        );
+    }
+
+    #[test]
+    fn transparent_dnat_horizontal_scanner_with_zero_tcx_syns_is_confirmed() {
+        let mut s = ShadowTelemetrySample {
+            tcp_handshakes: 18,
+            ..Default::default()
+        };
+        s.unique_ports.insert(22);
+        let (v, detail) = evaluate_shadow_verdict(ThreatClass::NetScanner, &s);
+        assert_eq!(
+            v,
+            ShadowVerdict::ConfirmedAbuse,
+            "horizontal single-port scan via transparent DNAT must confirm: {detail}"
         );
     }
 }

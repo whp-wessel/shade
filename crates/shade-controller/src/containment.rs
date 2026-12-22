@@ -4,15 +4,27 @@ use std::time::Duration;
 
 use chrono::Utc;
 use shade_common::{
-    AuditEntry, EgressPolicy, EgressSnapshot, PolicyMode, Result, ShadeError, ThreatClass,
+    AuditEntry, EgressPolicy, EgressSnapshot, PolicyMode, Result, ShadeError, StreamEvent,
+    ThreatClass,
 };
 use shade_core::policy::{
     ContainmentProfileConfig, describe_egress_policy, select_containment_policy,
 };
+use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::db::ShadeDb;
 use crate::virtax::VirtaxClient;
+
+/// Join non-empty per-NIC `Before -> After` egress diffs into a single display summary.
+pub fn combine_egress_diffs(snaps: &[EgressSnapshot]) -> Option<String> {
+    let joined = snaps
+        .iter()
+        .filter_map(|s| s.egress_diff.as_deref())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    (!joined.is_empty()).then_some(joined)
+}
 
 /// Graduated, reversible, multi-NIC Virtax egress containment engine.
 ///
@@ -27,6 +39,7 @@ pub struct ContainmentEngine {
     db: ShadeDb,
     profile_cfg: ContainmentProfileConfig,
     webhook_url: Option<String>,
+    stream_tx: Option<broadcast::Sender<StreamEvent>>,
     http: reqwest::Client,
 }
 
@@ -46,8 +59,14 @@ impl ContainmentEngine {
             db,
             profile_cfg,
             webhook_url,
+            stream_tx: None,
             http,
         }
+    }
+
+    pub fn with_stream_tx(mut self, tx: broadcast::Sender<StreamEvent>) -> Self {
+        self.stream_tx = Some(tx);
+        self
     }
 
     pub fn resolve_policy(
@@ -98,6 +117,8 @@ impl ContainmentEngine {
 
         let mut snapshots = Vec::with_capacity(machine.nets.len());
         let mut diffs = Vec::with_capacity(machine.nets.len());
+        let mut applied_nics: Vec<(String, EgressPolicy, Option<EgressSnapshot>)> =
+            Vec::with_capacity(machine.nets.len());
 
         for net in &machine.nets {
             let prior_policy = existing_by_net
@@ -131,24 +152,36 @@ impl ContainmentEngine {
             self.db.save_egress_snapshot_async(snapshot.clone()).await?;
 
             // 2. Apply surgical egress tightening via Virtax API on EVERY NIC.
-            // If Virtax rejects this NIC, roll back its SQLite snapshot so we never claim
-            // an un-updated NIC is contained!
+            // If Virtax rejects this NIC, roll back this NIC's snapshot AND revert all
+            // previously mutated NICs on this machine so containment stays atomic.
             if let Err(err) = self
                 .virtax
                 .set_machine_egress(machine_id, &net.name, contained_policy.clone())
                 .await
             {
-                if let Some(prev_snap) = had_prior_snapshot {
-                    let _ = self.db.save_egress_snapshot_async(prev_snap).await;
-                } else {
-                    let _ = self
-                        .db
-                        .delete_egress_snapshot_async(machine_id.to_string(), net.name.clone())
-                        .await;
+                self.rollback_nic_snapshot(machine_id, &net.name, had_prior_snapshot)
+                    .await;
+                for (prev_net, prev_policy, prev_snap) in applied_nics.into_iter().rev() {
+                    if let Err(rb_err) = self
+                        .virtax
+                        .set_machine_egress(machine_id, &prev_net, prev_policy)
+                        .await
+                    {
+                        tracing::error!(
+                            machine_id = %machine_id,
+                            net = %prev_net,
+                            error = %rb_err,
+                            "failed to roll back Virtax egress on partial multi-NIC failure"
+                        );
+                    } else {
+                        self.rollback_nic_snapshot(machine_id, &prev_net, prev_snap)
+                            .await;
+                    }
                 }
                 return Err(err);
             }
 
+            applied_nics.push((net.name.clone(), prior_policy, had_prior_snapshot));
             snapshots.push(snapshot);
         }
 
@@ -168,6 +201,9 @@ impl ContainmentEngine {
             }),
         };
         let _ = self.db.insert_audit_async(audit.clone()).await;
+        if let Some(ref tx) = self.stream_tx {
+            let _ = tx.send(StreamEvent::Audit(Box::new(audit.clone())));
+        }
         self.emit_webhook(&audit).await;
 
         tracing::warn!(
@@ -228,6 +264,9 @@ impl ContainmentEngine {
             }),
         };
         let _ = self.db.insert_audit_async(audit.clone()).await;
+        if let Some(ref tx) = self.stream_tx {
+            let _ = tx.send(StreamEvent::Audit(Box::new(audit.clone())));
+        }
         self.emit_webhook(&audit).await;
 
         tracing::info!(
@@ -237,6 +276,22 @@ impl ContainmentEngine {
             "restored original Virtax egress rules across all NICs"
         );
         Ok(snaps)
+    }
+
+    async fn rollback_nic_snapshot(
+        &self,
+        machine_id: &str,
+        net_name: &str,
+        prior_snapshot: Option<EgressSnapshot>,
+    ) {
+        if let Some(prev_snap) = prior_snapshot {
+            let _ = self.db.save_egress_snapshot_async(prev_snap).await;
+        } else {
+            let _ = self
+                .db
+                .delete_egress_snapshot_async(machine_id.to_string(), net_name.to_string())
+                .await;
+        }
     }
 
     async fn emit_webhook(&self, entry: &AuditEntry) {
@@ -338,9 +393,19 @@ mod tests {
             .await;
         assert!(res.is_err(), "eth1 error must propagate");
 
-        // eth0 succeeded and stays snapshotted; eth1 failed and MUST NOT remain in SQLite
+        // Atomic rollback: eth1 failure must revert eth0 in BOTH Virtax and SQLite!
         let snaps = db.get_active_egress_snapshots("mch_part").unwrap();
-        assert_eq!(snaps.len(), 1);
-        assert_eq!(snaps[0].net_name, "eth0");
+        assert!(
+            snaps.is_empty(),
+            "all NIC snapshots must roll back on partial multi-NIC failure"
+        );
+        let vm = mock.get_machine("mch_part").await.unwrap();
+        for net in &vm.nets {
+            assert_eq!(
+                net.egress,
+                EgressPolicy::Everything,
+                "eth0 must be reverted back to prior policy on eth1 failure"
+            );
+        }
     }
 }

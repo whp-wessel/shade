@@ -1,21 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# demo/run-demo.sh — One-Command Reproducible Virtax Holiday Hackathon Demo
+# demo/run-demo.sh — One-Command Reproducible Virtax Demo
 #
 # Launches 6 Virtax microVMs from ONE shared base template Point:
 #   - demo-benign-web      (bursty HTTP — stays GREEN)
 #   - demo-benign-build    (real gcc -O2 compilation hard negative — stays GREEN!)
-#   - demo-benign-ai       (real llama.cpp SmolLM2-135M Q4 — stays GREEN, even on manual `fork`!)
-#   - demo-ai-agent-pwned  (SIGNATURE BOXD CASE: legitimate llama.cpp AI agent stays GREEN 25s,
-#                           then gets prompt-injected -> sibling drift -> transparent sinkhole
+#   - demo-benign-ai       (real llama.cpp / dense GEMM — stays GREEN, even on manual `fork`!)
+#   - demo-ai-agent-pwned  (Prompt-injected AI agent: stays GREEN 25s, then covertly launches
+#                           C2 + repo exfiltration -> sibling drift -> transparent sinkhole
 #                           early-exit detonation -> surgical egress containment WITHOUT killing VM!)
 #   - demo-sim-miner       (real xmrig RandomX + local mock Stratum -> Shadow-Fork -> CONTAINED)
 #   - demo-sim-scanner     (real nmap SYN sweep -> RFC-5737 blackhole -> 4s early-exit -> CONTAINED)
 #
 # Usage:
-#   bash demo/run-demo.sh             # Start hardened stack + demo fleet
+#   bash demo/run-demo.sh             # Provision base disk if needed + start stack + demo fleet
 #   bash demo/run-demo.sh --cleanup   # Stop & remove all demo VMs/disks/points/processes
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+cd "$REPO_ROOT"
 
 SHADE_URL="${SHADE_URL:-http://127.0.0.1:8480}"
 SHADE_LISTEN="${SHADE_LISTEN:-127.0.0.1:8480}"
@@ -24,16 +28,19 @@ DEMO_NET_NAME="shade-demo-prod"
 DEMO_MOCK_IP="10.64.201.2"
 
 cleanup_demo() {
-  echo "[demo] Cleaning up demo VMs, temporary points, and background shade daemons..."
-  pkill -f "shade-agent.*--controller-url" 2>/dev/null || true
-  pkill -f "shade-sinkhole.*--controller-url" 2>/dev/null || true
-  pkill -f "shade-controller.*--listen" 2>/dev/null || true
+  echo "[demo] Cleaning up demo VMs, disks, temporary points, and background shade daemons..."
+  pkill -f "[s]hade-agent.*--controller-url" 2>/dev/null || true
+  pkill -f "[s]hade-sinkhole.*--controller-url" 2>/dev/null || true
+  pkill -f "[s]hade-controller.*--listen" 2>/dev/null || true
   for mid in $(vx machine list --json 2>/dev/null | jq -r '(.machines // .)[] | select(.name | startswith("demo-") or startswith("shade-shadow-")) | .id'); do
     vx machine stop "$mid" --force --wait >/dev/null 2>&1 || true
     vx machine remove "$mid" --disks all >/dev/null 2>&1 || true
   done
   for pid in $(vx point list --json 2>/dev/null | jq -r '(.points // .)[] | select(.name | startswith("shade-pt-") or startswith("demo-template-")) | .id'); do
     vx point remove "$pid" >/dev/null 2>&1 || true
+  done
+  for did in $(vx disk list --json 2>/dev/null | jq -r '(.disks // .)[] | select(.name | startswith("demo-") or startswith("shade-shadow-disk-")) | .id'); do
+    vx disk remove "$did" >/dev/null 2>&1 || true
   done
   echo "[demo] Cleanup complete."
 }
@@ -42,6 +49,20 @@ if [ "${1:-}" = "--cleanup" ]; then
   cleanup_demo
   exit 0
 fi
+
+for cmd in vx jq openssl curl; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "ERROR: required command '$cmd' not found in PATH." >&2
+    exit 1
+  fi
+done
+
+for bin in shade-controller shade-sinkhole shade-agent shade-ctl; do
+  if [ ! -x "./target/release/${bin}" ]; then
+    echo "ERROR: ./target/release/${bin} not found. Run 'just build-ebpf && cargo build --workspace --release' first." >&2
+    exit 1
+  fi
+done
 
 if [ -z "${VIRTAX_API:-}" ] || [ -z "${VIRTAX_API_KEY:-}" ]; then
   echo "ERROR: VIRTAX_API and VIRTAX_API_KEY must be set in environment." >&2
@@ -56,7 +77,12 @@ fi
 
 BASE_DISK=$(vx disk list --json | jq -r '(.disks // .)[] | select(.name == "shade-workloads-base") | .id' | head -n 1)
 if [ -z "$BASE_DISK" ]; then
-  echo "ERROR: Virtax disk 'shade-workloads-base' not found. Provision base disk first." >&2
+  echo "[demo] Base disk 'shade-workloads-base' not found — provisioning automatically..."
+  bash demo/provision-base-disk.sh
+  BASE_DISK=$(vx disk list --json | jq -r '(.disks // .)[] | select(.name == "shade-workloads-base") | .id' | head -n 1)
+fi
+if [ -z "$BASE_DISK" ]; then
+  echo "ERROR: Failed to locate or provision Virtax disk 'shade-workloads-base'." >&2
   exit 1
 fi
 
@@ -94,9 +120,15 @@ RUST_LOG=info,shade=debug ./target/release/shade-controller \
   --ingest-key "$SHADE_INGEST_KEY" \
   --sinkhole-cidr "${SINKHOLE_IP}/32" \
   --observe-sec 20 \
-  > /tmp/shade-demo/controller.log 2>&1 &
+  </dev/null > /tmp/shade-demo/controller.log 2>&1 &
 
-sleep 2
+# Wait for controller HTTP readiness
+for _ in $(seq 1 20); do
+  if curl -fsS "${SHADE_URL}/api/v1/health" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.5
+done
 
 RUST_LOG=info ./target/release/shade-sinkhole \
   --controller-url "$SHADE_URL" \
@@ -104,7 +136,7 @@ RUST_LOG=info ./target/release/shade-sinkhole \
   --bind-ip "$SINKHOLE_IP" \
   --dns-port 5353 \
   --tarpit-catchall-port 19443 \
-  > /tmp/shade-demo/sinkhole.log 2>&1 &
+  </dev/null > /tmp/shade-demo/sinkhole.log 2>&1 &
 
 sleep 1
 
@@ -115,9 +147,10 @@ RUST_LOG=info ./target/release/shade-agent \
   --sinkhole-ip "$SINKHOLE_IP" \
   --sinkhole-dns-port 5353 \
   --sinkhole-tcp-port 19443 \
-  > /tmp/shade-demo/agent.log 2>&1 &
+  </dev/null > /tmp/shade-demo/agent.log 2>&1 &
 
-sleep 2
+# Wait for first 5s worker heartbeat so self-audit passes 7/7 checks immediately
+sleep 6
 ./target/release/shade-ctl --url "$SHADE_URL" --api-key "$SHADE_API_KEY" policy set observe --label tier=infra >/dev/null
 ./target/release/shade-ctl --url "$SHADE_URL" --api-key "$SHADE_API_KEY" verify
 

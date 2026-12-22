@@ -268,6 +268,7 @@ async def main():
     servers = [
         await asyncio.start_server(handle_stratum, bind, 3333),
         await asyncio.start_server(handle_c2, bind, 8443),
+        await asyncio.start_server(handle_exfil, bind, 9000),
         await asyncio.start_server(handle_exfil, bind, 9999),
         await asyncio.start_server(handle_benign_web, bind, 8000),
         await asyncio.start_server(handle_api_poller, bind, 8001),
@@ -281,7 +282,7 @@ async def main():
             ]
         )
     print(
-        f"shade mock-hub listening on {bind}: stratum=3333 c2=8443/8444(tls) exfil=9999/9443(tls) web=8000 api=8001 sync=8445(tls)",
+        f"shade mock-hub listening on {bind}: stratum=3333 c2=8443/8444(tls) exfil=9000/9999/9443(tls) web=8000 api=8001 sync=8445(tls)",
         flush=True,
     )
     await asyncio.gather(*(s.serve_forever() for s in servers))

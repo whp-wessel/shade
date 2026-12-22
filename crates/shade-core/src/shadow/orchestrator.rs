@@ -8,6 +8,7 @@ use shade_common::{
     AuditEntry, FeatureAttribution, FeatureVector, ShadowCase, ShadowPhase, ShadowVerdict,
     SinkholeEvent, ThreatClass,
 };
+use tracing::Instrument;
 use uuid::Uuid;
 
 use super::guardrails::ShadowGuardrails;
@@ -238,30 +239,32 @@ impl ShadowOrchestrator {
         (self.on_case_update)(initial_case.clone());
 
         let orch = self.clone();
-        tokio::spawn(async move {
-            let _permit = permit; // Held until cleanup completes
-            let _ = orch.store.upsert_case(initial_case.clone()).await;
-            let final_case = orch.run_case_lifecycle(initial_case).await;
-            on_finished(final_case).await;
-        });
+        let span = tracing::info_span!(
+            "shadow_fork",
+            case_id = %initial_case.case_id,
+            machine_id = %initial_case.machine_id
+        );
+        tokio::spawn(
+            async move {
+                let _permit = permit; // Held until cleanup completes
+                let _ = orch.store.upsert_case(initial_case.clone()).await;
+                let final_case = orch.run_case_lifecycle(initial_case).await;
+                on_finished(final_case).await;
+            }
+            .instrument(span),
+        );
 
         Ok(case_id)
     }
 
     async fn run_case_lifecycle(&self, mut case: ShadowCase) -> ShadowCase {
-        let span = tracing::info_span!(
-            "shadow_fork",
-            case_id = %case.case_id,
-            machine_id = %case.machine_id
-        );
-        let _enter = span.enter();
-
         // Pre-flight safety check BEFORE touching Virtax snapshots
         let quarantine_egress = build_quarantine_egress(self.sinkhole_cidr.as_deref());
         if let Err(err) =
             verify_quarantine_egress_policy(&quarantine_egress, self.sinkhole_cidr.as_deref())
         {
             tracing::error!(error = %err, "pre-flight quarantine safety check FAILED; aborting shadow-fork");
+            self.guardrails.clear_cooldown(&case.machine_id);
             case.phase = ShadowPhase::Failed;
             case.verdict = ShadowVerdict::Aborted;
             case.verdict_details = Some(format!("Pre-flight isolation check failed: {err}"));
@@ -273,6 +276,7 @@ impl ShadowOrchestrator {
         let qnet_id = match self.ensure_quarantine_network().await {
             Ok(id) => id,
             Err(err) => {
+                self.guardrails.clear_cooldown(&case.machine_id);
                 case.phase = ShadowPhase::Failed;
                 case.verdict = ShadowVerdict::Aborted;
                 case.verdict_details = Some(format!("Quarantine network unavailable: {err}"));
@@ -299,6 +303,7 @@ impl ShadowOrchestrator {
             Ok(c) => c,
             Err(err) => {
                 tracing::error!(error = %err, "Point capture failed");
+                self.guardrails.clear_cooldown(&case.machine_id);
                 case.phase = ShadowPhase::Failed;
                 case.verdict = ShadowVerdict::Aborted;
                 case.verdict_details = Some(format!("Point capture failed: {err}"));
@@ -337,6 +342,7 @@ impl ShadowOrchestrator {
             Err(err) => {
                 tracing::error!(error = %err, "Shadow clone boot failed");
                 let _ = self.virtax.delete_point(&captured.point_id).await;
+                self.guardrails.clear_cooldown(&case.machine_id);
                 case.phase = ShadowPhase::Failed;
                 case.verdict = ShadowVerdict::Aborted;
                 case.verdict_details = Some(format!("Shadow clone boot failed: {err}"));

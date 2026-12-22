@@ -1,28 +1,42 @@
 mod compute;
+#[cfg(target_os = "linux")]
 mod ebpf;
+#[cfg(target_os = "linux")]
 mod mapper;
 mod pmu;
 mod window;
 
+#[cfg(target_os = "linux")]
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
 use std::fs::OpenOptions;
+#[cfg(target_os = "linux")]
 use std::io::Write;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
 use chrono::Utc;
 use clap::Parser;
+#[cfg(target_os = "linux")]
 use shade_common::{
     FEATURE_NAMES, FeatureIngestBatch, SinkholeEvent, SinkholeEventKind, SinkholeEventSource,
     TrackedVm, VmFeatureWindow,
 };
+#[cfg(target_os = "linux")]
 use tracing_subscriber::EnvFilter;
 
+#[cfg(target_os = "linux")]
 use crate::compute::{ComputeCollector, read_host_free_ram_ratio};
+#[cfg(target_os = "linux")]
 use crate::ebpf::{EbpfCollector, TransparentSinkholeConfig};
+#[cfg(target_os = "linux")]
 use crate::mapper::HostMapper;
+#[cfg(target_os = "linux")]
 use crate::pmu::PmuCollector;
+#[cfg(target_os = "linux")]
 use crate::window::{EbpfTickSample, VmWindowState};
 
 #[derive(Parser, Debug)]
@@ -31,7 +45,7 @@ use crate::window::{EbpfTickSample, VmWindowState};
     about = "Zero-inspection eBPF/KVM/PMU telemetry collector for Virtax worker nodes"
 )]
 struct Args {
-    /// Controller base URL (e.g. http://127.0.0.1:8480)
+    /// Controller base URL (e.g. http://127.0.0.1:8080)
     #[arg(
         long,
         env = "SHADE_CONTROLLER_URL",
@@ -100,6 +114,14 @@ struct Args {
     no_post: bool,
 }
 
+#[cfg(not(target_os = "linux"))]
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let _args = Args::parse();
+    anyhow::bail!("shade-agent requires a Linux Virtax worker host with eBPF/KVM support");
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -151,11 +173,16 @@ async fn main() -> anyhow::Result<()> {
     let mut shadow_attempts_buf: Vec<SinkholeEvent> = Vec::new();
     let mut empty_reconcile_streak: u32 = 0;
 
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut tick_interval = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("received SIGINT, detaching TCX hooks cleanly (fail-open)");
+                break;
+            }
+            _ = sigterm.recv() => {
+                tracing::info!("received SIGTERM, detaching TCX hooks cleanly (fail-open)");
                 break;
             }
             _ = tick_interval.tick() => {}
@@ -420,7 +447,7 @@ async fn main() -> anyhow::Result<()> {
             headers_delta_acc = 0;
             kvm_exits_delta_acc = 0;
 
-            if !args.no_post && (!batch.windows.is_empty() || !batch.shadow_attempts.is_empty()) {
+            if !args.no_post {
                 let url = format!(
                     "{}/api/v1/ingest/features",
                     args.controller_url.trim_end_matches('/')
@@ -429,8 +456,17 @@ async fn main() -> anyhow::Result<()> {
                 if let Some(ref key) = args.ingest_key {
                     req = req.bearer_auth(key);
                 }
-                if let Err(err) = req.send().await {
-                    tracing::debug!(error = %err, "failed to post feature batch to controller");
+                match req.send().await {
+                    Ok(resp) if !resp.status().is_success() => {
+                        tracing::warn!(
+                            status = %resp.status(),
+                            "controller rejected feature batch (check SHADE_INGEST_KEY)"
+                        );
+                    }
+                    Err(err) => {
+                        tracing::debug!(error = %err, "failed to post feature batch to controller");
+                    }
+                    Ok(_) => {}
                 }
             }
 
@@ -441,6 +477,7 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn raise_nofile_limit(target: u64) {
     let mut lim = libc::rlimit {
         rlim_cur: 0,
@@ -457,6 +494,7 @@ fn raise_nofile_limit(target: u64) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn monotonic_ns() -> u64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
@@ -470,6 +508,7 @@ fn monotonic_ns() -> u64 {
         .saturating_add(ts.tv_nsec as u64)
 }
 
+#[cfg(target_os = "linux")]
 fn ensure_csv_header(path: &PathBuf) -> anyhow::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -491,6 +530,7 @@ fn ensure_csv_header(path: &PathBuf) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn append_csv_row(
     path: &PathBuf,
     label: &str,

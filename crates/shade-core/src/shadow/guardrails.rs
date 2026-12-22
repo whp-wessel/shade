@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -119,6 +119,13 @@ impl ShadowGuardrails {
         manual_override: bool,
     ) -> Result<ShadowPermit> {
         let mut s = self.inner.lock();
+        let now = Instant::now();
+        if s.last_fork_at.len() > 64 || s.fp_suppressed_until.len() > 64 {
+            let cooldown = Duration::from_secs(self.cfg.per_vm_fork_cooldown_sec);
+            s.last_fork_at
+                .retain(|_, last| now.duration_since(*last) < cooldown);
+            s.fp_suppressed_until.retain(|_, until| now < *until);
+        }
 
         if s.active_parent_vms.contains_key(parent_machine_id) {
             return Err(ShadeError::Guardrail(format!(
@@ -127,7 +134,6 @@ impl ShadowGuardrails {
         }
 
         if !manual_override {
-            let now = Instant::now();
             if let Some(&until) = s.fp_suppressed_until.get(parent_machine_id)
                 && now < until
             {
@@ -188,6 +194,22 @@ impl ShadowGuardrails {
         );
     }
 
+    /// Clear per-VM cooldown after a pre-observation failure (e.g., transient Virtax API error)
+    /// so the VM is not locked out of verification for 5 minutes when no observation ever ran.
+    pub fn clear_cooldown(&self, parent_machine_id: &str) {
+        self.inner.lock().last_fork_at.remove(parent_machine_id);
+    }
+
+    /// Prune expired cooldown & false-positive suppression entries to bound memory O(active VMs).
+    pub fn prune_expired(&self) {
+        let mut s = self.inner.lock();
+        let now = Instant::now();
+        let cooldown = Duration::from_secs(self.cfg.per_vm_fork_cooldown_sec);
+        s.last_fork_at
+            .retain(|_, last| now.duration_since(*last) < cooldown);
+        s.fp_suppressed_until.retain(|_, until| now < *until);
+    }
+
     /// Startup Orphan Sweeper: unconditionally destroys any leftover `shade.role=shadow` machines.
     pub async fn sweep_orphans(virtax: &dyn VirtaxControlPlane, store: &dyn CaseStore) -> usize {
         let Ok(machines) = virtax.list_machines().await else {
@@ -228,6 +250,7 @@ impl ShadowGuardrails {
     }
 
     /// Independent 45s Hard TTL Watchdog: destroys any `shade.role=shadow` VM older than `hard_ttl_sec`.
+    /// Falls back to a local `first_seen` monotonic clock if Virtax omits `made_at`.
     pub fn spawn_ttl_watchdog(
         virtax: Arc<dyn VirtaxControlPlane>,
         store: Arc<dyn CaseStore>,
@@ -235,20 +258,27 @@ impl ShadowGuardrails {
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(5));
+            let mut first_seen: HashMap<String, Instant> = HashMap::new();
             loop {
                 ticker.tick().await;
                 let Ok(machines) = virtax.list_machines().await else {
                     continue;
                 };
                 let now = Utc::now();
+                let mut active_shadow_ids = HashSet::new();
                 for m in machines {
                     if !m.is_shadow_clone() {
                         continue;
                     }
-                    let age_sec = m
-                        .made_at
-                        .map(|t| (now - t).num_seconds().max(0) as u64)
-                        .unwrap_or(0);
+                    active_shadow_ids.insert(m.id.clone());
+                    let age_sec = match m.made_at {
+                        Some(t) => (now - t).num_seconds().max(0) as u64,
+                        None => first_seen
+                            .entry(m.id.clone())
+                            .or_insert_with(Instant::now)
+                            .elapsed()
+                            .as_secs(),
+                    };
                     if age_sec > hard_ttl_sec {
                         tracing::error!(
                             shadow_machine_id = %m.id,
@@ -257,6 +287,7 @@ impl ShadowGuardrails {
                             "hard TTL watchdog destroying overdue shadow clone!"
                         );
                         if virtax.destroy_machine_and_disks(&m.id).await.is_ok() {
+                            first_seen.remove(&m.id);
                             let _ = store
                                 .insert_audit(AuditEntry {
                                     id: Uuid::new_v4().to_string(),
@@ -275,6 +306,7 @@ impl ShadowGuardrails {
                         }
                     }
                 }
+                first_seen.retain(|id, _| active_shadow_ids.contains(id));
             }
         })
     }
@@ -334,5 +366,14 @@ mod tests {
             .expect("worker-0 unaffected by worker-1 RAM");
         drop(p2);
         drop(p3);
+
+        // Clearing cooldown allows immediate non-manual re-acquire after transient pre-observe failure
+        drop(_p1_manual);
+        assert!(g.try_acquire("worker-0", "mch_1", "c7", false).is_err());
+        g.clear_cooldown("mch_1");
+        let _p_retry = g
+            .try_acquire("worker-0", "mch_1", "c7", false)
+            .expect("cooldown cleared");
+        g.prune_expired();
     }
 }

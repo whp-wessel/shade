@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context;
 use clap::Parser;
 use shade_common::{SinkholeEvent, SinkholeIngestBatch};
+use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::{Semaphore, mpsc};
 use tracing_subscriber::EnvFilter;
 
@@ -67,10 +69,6 @@ struct Args {
     )]
     synthetic_ip: Ipv4Addr,
 
-    /// Optional extra direct TCP tarpit ports (legacy direct-dial fallback)
-    #[arg(long, env = "SHADE_SINKHOLE_TCP_PORTS", default_value = "")]
-    tcp_ports: String,
-
     /// Seconds to hold open accepted TCP tarpit connections
     #[arg(long, default_value_t = 15)]
     tarpit_hold_sec: u64,
@@ -105,14 +103,27 @@ async fn main() -> anyhow::Result<()> {
     let tarpit_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TARPIT_CONNS));
     let tcp_dns_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TCP_DNS_CONNS));
 
-    // Spawn DNS UDP & TCP sinkhole responders
+    // Bind core DNS & catch-all TCP tarpit sockets synchronously BEFORE entering the flush loop
+    // so port/interface bind errors fail fast instead of leaving a zombie daemon.
     let dns_addr = SocketAddr::new(args.bind_ip, args.dns_port);
+    let udp_dns_sock = UdpSocket::bind(dns_addr)
+        .await
+        .with_context(|| format!("failed to bind UDP DNS sinkhole on {dns_addr}"))?;
+    let tcp_dns_listener = TcpListener::bind(dns_addr)
+        .await
+        .with_context(|| format!("failed to bind TCP DNS sinkhole on {dns_addr}"))?;
+    let tarpit_addr = SocketAddr::new(args.bind_ip, args.tarpit_catchall_port);
+    let tarpit_listener = TcpListener::bind(tarpit_addr)
+        .await
+        .with_context(|| format!("failed to bind catch-all TCP tarpit on {tarpit_addr}"))?;
+
+    // Spawn DNS UDP & TCP sinkhole responders
     {
         let tx_u = tx.clone();
         let nat_u = nat.clone();
         let ip = args.synthetic_ip;
         tokio::spawn(async move {
-            if let Err(err) = dns::run_udp_dns_sinkhole(dns_addr, ip, nat_u, tx_u).await {
+            if let Err(err) = dns::serve_udp_dns_sinkhole(udp_dns_sock, ip, nat_u, tx_u).await {
                 tracing::warn!(error = %err, addr = %dns_addr, "UDP DNS sinkhole exited");
             }
         });
@@ -123,7 +134,9 @@ async fn main() -> anyhow::Result<()> {
         let sem_t = tcp_dns_sem.clone();
         let ip = args.synthetic_ip;
         tokio::spawn(async move {
-            if let Err(err) = dns::run_tcp_dns_sinkhole(dns_addr, ip, sem_t, nat_t, tx_t).await {
+            if let Err(err) =
+                dns::serve_tcp_dns_sinkhole(tcp_dns_listener, ip, sem_t, nat_t, tx_t).await
+            {
                 tracing::warn!(error = %err, addr = %dns_addr, "TCP DNS sinkhole exited");
             }
         });
@@ -134,36 +147,14 @@ async fn main() -> anyhow::Result<()> {
         let tx_c = tx.clone();
         let nat_c = nat.clone();
         let sem_c = tarpit_sem.clone();
-        let bind_ip = args.bind_ip;
         let port = args.tarpit_catchall_port;
         let hold = args.tarpit_hold_sec;
         tokio::spawn(async move {
             if let Err(err) =
-                tarpit::run_tcp_tarpit_port(bind_ip, port, hold, sem_c, nat_c, tx_c).await
+                tarpit::serve_tcp_tarpit_listener(tarpit_listener, port, hold, sem_c, nat_c, tx_c)
+                    .await
             {
                 tracing::warn!(error = %err, port, "catch-all TCP tarpit listener exited");
-            }
-        });
-    }
-
-    // Spawn any optional direct extra TCP tarpit ports
-    for p_str in args.tcp_ports.split(',') {
-        let Ok(port) = p_str.trim().parse::<u16>() else {
-            continue;
-        };
-        if port == args.tarpit_catchall_port {
-            continue;
-        }
-        let tx_p = tx.clone();
-        let nat_p = nat.clone();
-        let sem_p = tarpit_sem.clone();
-        let bind_ip = args.bind_ip;
-        let hold = args.tarpit_hold_sec;
-        tokio::spawn(async move {
-            if let Err(err) =
-                tarpit::run_tcp_tarpit_port(bind_ip, port, hold, sem_p, nat_p, tx_p).await
-            {
-                tracing::warn!(error = %err, port, "TCP tarpit listener exited");
             }
         });
     }
@@ -186,11 +177,22 @@ async fn main() -> anyhow::Result<()> {
 
     let mut flush_interval = tokio::time::interval(Duration::from_secs(1));
     let mut batch: Vec<SinkholeEvent> = Vec::new();
+    #[cfg(unix)]
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
 
     loop {
+        #[cfg(unix)]
+        let sigterm_fut = sigterm.recv();
+        #[cfg(not(unix))]
+        let sigterm_fut = std::future::pending::<Option<()>>();
+
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
-                tracing::info!("shade-sinkhole shutting down cleanly");
+                tracing::info!("received SIGINT, flushing pending SinkholeEvents and shutting down");
+                break;
+            }
+            _ = sigterm_fut => {
+                tracing::info!("received SIGTERM, flushing pending SinkholeEvents and shutting down");
                 break;
             }
             Some(ev) = rx.recv() => {
@@ -207,6 +209,17 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    if !batch.is_empty() {
+        flush_events(
+            &http,
+            &ingest_url,
+            args.ingest_key.as_deref(),
+            &args.sinkhole_id,
+            &mut batch,
+        )
+        .await;
+    }
+
     Ok(())
 }
 
@@ -216,8 +229,8 @@ async fn main() -> anyhow::Result<()> {
 /// performs reverse-NAT.
 fn ensure_sinkhole_veth(bind_ip: Ipv4Addr) -> anyhow::Result<()> {
     let ip_cidr = format!("{bind_ip}/32");
-    if !Path::new("/sys/class/net/shade-sk0").exists() {
-        run_ip(&[
+    if !Path::new("/sys/class/net/shade-sk0").exists()
+        && let Err(err) = run_ip(&[
             "link",
             "add",
             "shade-sk0",
@@ -226,7 +239,10 @@ fn ensure_sinkhole_veth(bind_ip: Ipv4Addr) -> anyhow::Result<()> {
             "peer",
             "name",
             "shade-sk1",
-        ])?;
+        ])
+        && !Path::new("/sys/class/net/shade-sk0").exists()
+    {
+        return Err(err);
     }
     run_ip(&["link", "set", "shade-sk0", "arp", "off", "up"])?;
     run_ip(&["link", "set", "shade-sk1", "arp", "off", "up"])?;
@@ -261,11 +277,22 @@ fn raise_nofile_limit(target: u64) {
 fn raise_nofile_limit(_target: u64) {}
 
 fn run_ip(args: &[&str]) -> anyhow::Result<()> {
-    let status = std::process::Command::new("ip").args(args).status()?;
-    if !status.success() {
-        anyhow::bail!("ip {} exited with {status}", args.join(" "));
+    let mut child = std::process::Command::new("ip").args(args).spawn()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                anyhow::bail!("ip {} exited with {status}", args.join(" "));
+            }
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("ip {} timed out after 5s", args.join(" "));
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
-    Ok(())
 }
 
 async fn flush_events(
@@ -284,7 +311,16 @@ async fn flush_events(
     if let Some(key) = ingest_key {
         req = req.bearer_auth(key);
     }
-    if let Err(err) = req.send().await {
-        tracing::debug!(error = %err, "failed to flush SinkholeEvents to controller");
+    match req.send().await {
+        Ok(resp) if !resp.status().is_success() => {
+            tracing::warn!(
+                status = %resp.status(),
+                "controller rejected SinkholeEvents batch (check SHADE_INGEST_KEY)"
+            );
+        }
+        Err(err) => {
+            tracing::debug!(error = %err, "failed to flush SinkholeEvents to controller");
+        }
+        Ok(_) => {}
     }
 }

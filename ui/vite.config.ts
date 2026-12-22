@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     proxy: {
-      "/api": "http://127.0.0.1:8480",
+      "/api": process.env.SHADE_URL ?? "http://127.0.0.1:8080",
     },
   },
 });

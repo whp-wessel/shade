@@ -175,7 +175,8 @@ async fn main() -> anyhow::Result<()> {
         db.clone(),
         profile_cfg,
         args.webhook_url.clone(),
-    );
+    )
+    .with_stream_tx(stream_tx.clone());
 
     let state = AppState::new(
         db,
@@ -205,6 +206,34 @@ async fn main() -> anyhow::Result<()> {
         sinkhole_cidr = ?args.sinkhole_cidr,
         "shade-controller listening (Privacy Guarantee: 0B guest RAM, 0B guest disk, 0B L7 payload)"
     );
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    tracing::info!("shade-controller shut down cleanly");
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => tracing::info!("received SIGINT, draining shade-controller"),
+        _ = terminate => tracing::info!("received SIGTERM, draining shade-controller"),
+    }
 }

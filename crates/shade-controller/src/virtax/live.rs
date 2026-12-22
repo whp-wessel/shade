@@ -154,7 +154,19 @@ impl VirtaxClient for LiveVirtaxClient {
         let m = timeout(self.timeout_dur, self.client.machines().get(machine_id))
             .await
             .map_err(|_| ShadeError::Timeout(format!("get_machine({machine_id})")))?
-            .map_err(|e| ShadeError::Virtax(e.to_string()))?;
+            .map_err(|e| {
+                let msg = e.to_string();
+                let lower = msg.to_lowercase();
+                if lower.contains("not found")
+                    || lower.contains("no such")
+                    || lower.contains("invalid")
+                    || lower.contains("unknown machine")
+                {
+                    ShadeError::NotFound(format!("machine {machine_id}: {msg}"))
+                } else {
+                    ShadeError::Virtax(msg)
+                }
+            })?;
         Ok(machine_from_virtax(m))
     }
 
@@ -214,10 +226,9 @@ impl VirtaxClient for LiveVirtaxClient {
         // Hard invariant: never boot a shadow clone without verified deny-all-except-sinkhole egress.
         verify_quarantine_egress_policy(&req.quarantine_egress, allowed_sinkhole_cidr)?;
 
-        let copy_name = format!(
-            "shade-shadow-disk-{}",
-            &req.case_id[..8.min(req.case_id.len())]
-        );
+        let case_suffix = req.case_id.strip_prefix("case_").unwrap_or(&req.case_id);
+        let short_id = &case_suffix[..12.min(case_suffix.len())];
+        let copy_name = format!("shade-shadow-disk-{short_id}");
         let copied_disk = timeout(
             self.timeout_dur,
             self.client
@@ -231,7 +242,7 @@ impl VirtaxClient for LiveVirtaxClient {
         .map_err(|e| ShadeError::Virtax(e.to_string()))?;
 
         let t0 = Instant::now();
-        let shadow_name = format!("shade-shadow-{}", &req.case_id[..8.min(req.case_id.len())]);
+        let shadow_name = format!("shade-shadow-{short_id}");
         let net = Net::new(&req.net_name, req.quarantine_network_id.as_str())
             .egress(egress_to_virtax(&req.quarantine_egress));
 

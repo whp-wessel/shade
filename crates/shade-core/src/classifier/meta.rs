@@ -68,7 +68,7 @@ pub struct MetaFusionModel {
 }
 
 fn default_schema() -> String {
-    "v4b_dual_6dim".to_string()
+    "v4c_dual_6dim".to_string()
 }
 fn default_net_w() -> f64 {
     0.50
@@ -142,7 +142,7 @@ mod tests {
             temperature: 1.0,
         };
         let model = MetaFusionModel {
-            schema: "v4b_dual_6dim".into(),
+            schema: "v4c_dual_6dim".into(),
             net_lgb_weight: 0.5,
             clip_eps: 1e-3,
             pmu: head.clone(),

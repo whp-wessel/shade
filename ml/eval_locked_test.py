@@ -34,18 +34,21 @@ from sklearn.metrics import f1_score, roc_auc_score
 from sklearn.preprocessing import StandardScaler
 
 from eval_harness import CLASS_TO_IDX, CLASSES, RAW_FEATURES, evaluate_predictions
-from exp_runner import (
+from pipeline import (
     HOST_NOPMU_RAW_IDX,
     HOST_PMU_RAW_IDX,
     NET_RAW_IDX,
+    V4_ISO_NOPMU_IDX,
     align_proba,
     build_public_full28,
+    compute_features_v4,
+    compute_features_v4c,
     load_dev_data,
+    make_compact_meta_x,
     sanitize_array,
     softmax,
     static_fuse,
 )
-from run_pass2 import V4_ISO_NOPMU_IDX, compute_features_v4, compute_features_v4c, make_compact_meta_x
 
 
 def load_model_json(models_dir: Path, stem: str) -> dict:
@@ -164,7 +167,7 @@ def main():
     ap.add_argument("--models-dir", type=Path, default=Path("models"))
     ap.add_argument("--virtax-csv", type=str, default="virtax_locked_test.csv")
     ap.add_argument("--report-md", type=Path, default=Path("ml/eval_report.md"))
-    ap.add_argument("--report-json", type=Path, default=Path("models/eval_report.json"))
+    ap.add_argument("--report-json", type=Path, default=Path("ml/eval_report.json"))
     args = ap.parse_args()
 
     # 1. Verify immutable SHA-256 manifest
@@ -455,7 +458,7 @@ def main():
         md.append(f"| {k} | {v['windows']} | `{v}` |")
 
     args.report_md.write_text("\n".join(md) + "\n")
-    print(f"\n[locked_test] Wrote final reports to {args.models_dir / 'eval_report.json'} and {args.report_md}")
+    print(f"\n[locked_test] Wrote final reports to {args.report_json} and {args.report_md}")
 
 
 if __name__ == "__main__":

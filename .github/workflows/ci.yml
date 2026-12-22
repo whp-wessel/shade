@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy (all targets)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Workspace tests (incl. Python-Rust ML parity & guardrails)
+        run: cargo test --workspace --release
+
+  ui:
+    name: Operator UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Typecheck & build UI
+        working-directory: ui
+        run: npm ci && npm run build
+
+  privacy-and-hygiene:
+    name: Privacy, Secret & Script Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Zero-inspection static privacy audit
+        run: |
+          ! grep -rnE "MachineHandle::exec|MachineHandle::fs|/proc/.*/mem|process_vm_readv" \
+            crates/shade-agent crates/shade-ebpf crates/shade-core
+      - name: Zero-secret & repo hygiene audit
+        run: |
+          ! git grep -nE "VIRTAX_API_KEY=[\"']?[A-Za-z0-9_-]{8,}|vx_(live|secret)_[A-Za-z0-9]{8,}|BEGIN [A-Z ]*PRIVATE KEY"
+          ! git grep -nE "file:///Users/|/root/\.config/shade" -- ':!models/parity_vectors.json'
+      - name: Python syntax & ML PCAP replay self-test
+        run: |
+          python3 -m py_compile ml/*.py demo/mock-endpoints/mock_endpoints.py
+          python3 ml/pcap_to_features.py --self-test
+      - name: Shell script syntax check
+        run: bash -n deploy/install.sh deploy/uninstall.sh demo/run-demo.sh demo/provision-base-disk.sh ml/collect.sh ml/fetch_public.sh

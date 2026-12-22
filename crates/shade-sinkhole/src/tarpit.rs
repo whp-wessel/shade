@@ -1,3 +1,4 @@
+#[cfg(test)]
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,6 +22,7 @@ use crate::nat::ShadowNatLookup;
 ///
 /// Bounded by `conn_sem` (default 512 concurrent connections) + transient `accept()` backoff so
 /// fast `nmap`/`masscan` bursts (`6,000+` handshakes) can NEVER exhaust FDs or kill the listener.
+#[cfg(test)]
 pub async fn run_tcp_tarpit_port(
     bind_ip: IpAddr,
     port: u16,
@@ -31,6 +33,18 @@ pub async fn run_tcp_tarpit_port(
 ) -> anyhow::Result<()> {
     let addr = SocketAddr::new(bind_ip, port);
     let listener = TcpListener::bind(addr).await?;
+    serve_tcp_tarpit_listener(listener, port, hold_sec, conn_sem, nat, tx).await
+}
+
+pub async fn serve_tcp_tarpit_listener(
+    listener: TcpListener,
+    port: u16,
+    hold_sec: u64,
+    conn_sem: Arc<Semaphore>,
+    nat: ShadowNatLookup,
+    tx: Sender<SinkholeEvent>,
+) -> anyhow::Result<()> {
+    let addr = listener.local_addr()?;
     tracing::info!(addr = %addr, "TCP sinkhole tarpit listening (bounded, zero payload logging)");
 
     loop {

@@ -5,16 +5,16 @@ ml/train.py — Production Training & Pure-Rust JSON Export Pipeline (Frozen Pas
 Trains strictly on `ml/data/dev/virtax_dev.csv` and `ml/data/dev/public_dev.csv`
 (NEVER reads or touches `ml/data/locked_test/`!).
 
-Exports compact, zero-dependency pure-Rust JSON models to `models/`:
-  1. `models/model_net_gbdt.json`  — 5 OvR Physics-Monotonic LightGBM binary GBDTs (`v4b` net features)
-  2. `models/model_net_et.json`    — 180-tree ExtraTrees Network Head (`v4b` net features)
-  3. `models/model_host_pmu.json`  — 180-tree ExtraTrees Binary Cryptominer Specialist (13 PMU host features)
-  4. `models/model_host_nopmu.json`— 180-tree ExtraTrees Binary Cryptominer Specialist (9 No-PMU host features)
-  5. `models/meta_fusion.json`     — Dual 6-dim Bayes Logit Meta-Stackers (`pmu` & `nopmu`) with strictly
-                                     nested-OOF calibration temperatures (`T_pmu`, `T_nopmu`)
-  6. `models/isoforest.json`       — 128-tree No-PMU-safe Isolation Forest OOD detector (27 non-PMU features)
-  7. `models/fusion_config.json`   — Feature schema (`v4b_31`), thresholds, and benign baseline statistics
-  8. `models/parity_vectors.json`  — 200 dev rows (PMU + No-PMU) + 26 stress cases for `< 1e-4` Rust parity gate
+Exports compact, zero-dependency pure-Rust `.json.gz` models to `models/`:
+  1. `models/model_net_gbdt.json.gz`   — 5 OvR Physics-Monotonic LightGBM binary GBDTs (`v4c_31` net features)
+  2. `models/model_net_et.json.gz`     — 180-tree ExtraTrees Network Head (`v4c_31` net features)
+  3. `models/model_host_pmu.json.gz`   — 180-tree ExtraTrees Binary Cryptominer Specialist (13 PMU host features)
+  4. `models/model_host_nopmu.json.gz` — 180-tree ExtraTrees Binary Cryptominer Specialist (9 No-PMU host features)
+  5. `models/meta_fusion.json.gz`      — Dual 6-dim Bayes Logit Meta-Stackers (`pmu` & `nopmu`) with strictly
+                                         nested-OOF calibration temperatures (`T_pmu`, `T_nopmu`)
+  6. `models/isoforest.json.gz`        — 128-tree No-PMU-safe Isolation Forest OOD detector (27 non-PMU features)
+  7. `models/fusion_config.json`       — Feature schema (`v4c_31`), thresholds, and benign baseline statistics
+  8. `models/parity_vectors.json`      — 200 dev rows (PMU + No-PMU) + 26 stress cases for `< 1e-5` Rust parity gate
 """
 import argparse
 import gzip
@@ -40,17 +40,21 @@ from eval_harness import (
     evaluate_hardened_stress_suite,
     evaluate_predictions,
 )
-from exp_runner import align_proba, build_public_full28, fit_temperature, load_dev_data, softmax
-from run_deep_iters import compute_balanced_public_weights
-from run_pass2 import (
+from pipeline import (
     V4_FEATURE_NAMES,
     V4_HOST_NOPMU_IDX,
     V4_HOST_PMU_IDX,
     V4_ISO_NOPMU_IDX,
     V4_NET_IDX,
     V4OvRNetLGB,
+    align_proba,
+    build_public_full28,
+    compute_balanced_public_weights,
     compute_features_v4c,
+    fit_temperature,
+    load_dev_data,
     make_compact_meta_x,
+    softmax,
 )
 
 warnings.filterwarnings("ignore")

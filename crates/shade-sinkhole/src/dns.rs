@@ -1,4 +1,6 @@
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
+#[cfg(test)]
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,6 +43,10 @@ pub fn build_synthetic_dns_response(query: &[u8], synthetic_ip: Ipv4Addr) -> Opt
             pos += 2;
             break;
         }
+        if (len & 0xC0) != 0 {
+            // Reserved DNS label length bits (RFC 1035: labels <= 63 bytes)
+            return None;
+        }
         pos = pos.checked_add(1 + len)?;
         if pos > query.len() {
             return None;
@@ -51,32 +57,39 @@ pub fn build_synthetic_dns_response(query: &[u8], synthetic_ip: Ipv4Addr) -> Opt
         return None;
     }
 
-    let mut resp = Vec::with_capacity(q_end + 16);
+    // Inspect 2-byte QTYPE only (never parses or logs QNAME strings):
+    // return synthetic A record for A (1) / ANY (255), and NOERROR with ANCOUNT=0 for AAAA (28) / others.
+    let qtype = u16::from_be_bytes([query[pos], query[pos + 1]]);
+    let emit_a_answer = qtype == 1 || qtype == 255;
+
+    let mut resp = Vec::with_capacity(q_end + if emit_a_answer { 16 } else { 0 });
     resp.extend_from_slice(tx_id);
     resp.push(0x81 | rd_flag);
     resp.push(0x80);
     resp.extend_from_slice(&1u16.to_be_bytes());
-    resp.extend_from_slice(&1u16.to_be_bytes());
+    resp.extend_from_slice(&(if emit_a_answer { 1u16 } else { 0u16 }).to_be_bytes());
     resp.extend_from_slice(&0u16.to_be_bytes());
     resp.extend_from_slice(&0u16.to_be_bytes());
     resp.extend_from_slice(&query[12..q_end]);
 
-    resp.extend_from_slice(&[0xC0, 0x0C]);
-    resp.extend_from_slice(&1u16.to_be_bytes());
-    resp.extend_from_slice(&1u16.to_be_bytes());
-    resp.extend_from_slice(&5u32.to_be_bytes());
-    resp.extend_from_slice(&4u16.to_be_bytes());
-    resp.extend_from_slice(&synthetic_ip.octets());
+    if emit_a_answer {
+        resp.extend_from_slice(&[0xC0, 0x0C]);
+        resp.extend_from_slice(&1u16.to_be_bytes());
+        resp.extend_from_slice(&1u16.to_be_bytes());
+        resp.extend_from_slice(&5u32.to_be_bytes());
+        resp.extend_from_slice(&4u16.to_be_bytes());
+        resp.extend_from_slice(&synthetic_ip.octets());
+    }
     Some(resp)
 }
 
-pub async fn run_udp_dns_sinkhole(
-    bind_addr: SocketAddr,
+pub async fn serve_udp_dns_sinkhole(
+    sock: UdpSocket,
     synthetic_ip: Ipv4Addr,
     nat: ShadowNatLookup,
     tx: Sender<SinkholeEvent>,
 ) -> anyhow::Result<()> {
-    let sock = UdpSocket::bind(bind_addr).await?;
+    let bind_addr = sock.local_addr()?;
     tracing::info!(addr = %bind_addr, synthetic_ip = %synthetic_ip, "DNS UDP sinkhole listening");
     let mut buf = [0u8; 1500];
     loop {
@@ -88,6 +101,9 @@ pub async fn run_udp_dns_sinkhole(
                 continue;
             }
         };
+        if n < 12 {
+            continue;
+        }
         let query = &buf[..n];
         if let Some(resp) = build_synthetic_dns_response(query, synthetic_ip) {
             let _ = sock.send_to(&resp, peer).await;
@@ -109,6 +125,7 @@ pub async fn run_udp_dns_sinkhole(
     }
 }
 
+#[cfg(test)]
 pub async fn run_tcp_dns_sinkhole(
     bind_addr: SocketAddr,
     synthetic_ip: Ipv4Addr,
@@ -117,6 +134,17 @@ pub async fn run_tcp_dns_sinkhole(
     tx: Sender<SinkholeEvent>,
 ) -> anyhow::Result<()> {
     let listener = TcpListener::bind(bind_addr).await?;
+    serve_tcp_dns_sinkhole(listener, synthetic_ip, conn_sem, nat, tx).await
+}
+
+pub async fn serve_tcp_dns_sinkhole(
+    listener: TcpListener,
+    synthetic_ip: Ipv4Addr,
+    conn_sem: Arc<Semaphore>,
+    nat: ShadowNatLookup,
+    tx: Sender<SinkholeEvent>,
+) -> anyhow::Result<()> {
+    let bind_addr = listener.local_addr()?;
     tracing::info!(addr = %bind_addr, "DNS TCP sinkhole listening (3s timeout, bounded)");
     loop {
         let (mut stream, peer) = match listener.accept().await {
@@ -192,6 +220,23 @@ mod tests {
         assert_eq!(&resp[0..2], &[0x12, 0x34]);
         assert_eq!(&resp[6..8], &[0x00, 0x01]);
         assert_eq!(&resp[resp.len() - 4..], &[10, 70, 254, 129]);
+
+        // AAAA query (qtype=28) returns clean NOERROR with ANCOUNT=0 (no bogus A record)
+        let mut q_aaaa = vec![
+            0xab, 0xcd, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        q_aaaa.extend_from_slice(&[0x01, b'a', 0x00, 0x00, 28, 0x00, 0x01]);
+        let resp_aaaa = build_synthetic_dns_response(&q_aaaa, ip).expect("valid aaaa resp");
+        assert_eq!(&resp_aaaa[6..8], &[0x00, 0x00]);
+        assert_eq!(resp_aaaa.len(), q_aaaa.len());
+
+        // Malformed reserved label length bits (0x40) rejected cleanly
+        let mut bad = vec![
+            0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        bad.extend_from_slice(&[0x41, b'a', 0x00, 0x00, 0x01, 0x00, 0x01]);
+        assert!(build_synthetic_dns_response(&bad, ip).is_none());
+        assert!(build_synthetic_dns_response(&[0u8; 4], ip).is_none());
     }
 
     #[tokio::test]

@@ -2,11 +2,11 @@
 /crates/shade-ebpf/target
 /ui/node_modules
 /ui/tsconfig.tsbuildinfo
-repomix-output.md
 /ml/data/*.csv
+/ml/data/public
 /ml/.venv
+/ml/__pycache__
 *.db
 *.db-shm
 *.db-wal
 .env
-docs/host-discovery-raw.txt

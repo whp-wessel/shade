@@ -1,3 +1,5 @@
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -35,7 +37,10 @@ pub struct ComputeCollector {
 
 impl ComputeCollector {
     pub fn new() -> Self {
+        #[cfg(target_os = "linux")]
         let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        #[cfg(not(target_os = "linux"))]
+        let ticks = 100i64;
         let ticks_per_sec = if ticks > 0 { ticks as f64 } else { 100.0 };
         Self {
             prev: HashMap::new(),

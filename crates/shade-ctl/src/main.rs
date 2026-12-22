@@ -12,14 +12,9 @@ use shade_common::{
     about = "Operator CLI for shade — Zero-Inspection Abuse Detection & Shadow-Fork Quarantine"
 )]
 struct Cli {
-    /// Controller base URL
-    #[arg(
-        long,
-        env = "SHADE_URL",
-        default_value = "http://127.0.0.1:8080",
-        global = true
-    )]
-    url: String,
+    /// Controller base URL (falls back to SHADE_CONTROLLER_URL if SHADE_URL is unset)
+    #[arg(long, env = "SHADE_URL", global = true)]
+    url: Option<String>,
 
     /// Optional Bearer token for authenticated controller APIs
     #[arg(long, env = "SHADE_API_KEY", global = true)]
@@ -79,10 +74,32 @@ fn authed(req: reqwest::RequestBuilder, key: Option<&str>) -> reqwest::RequestBu
     }
 }
 
+async fn send_json<T: serde::de::DeserializeOwned>(
+    req: reqwest::RequestBuilder,
+) -> anyhow::Result<T> {
+    let resp = req.send().await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        let detail = body.trim();
+        if detail.is_empty() {
+            anyhow::bail!("controller returned HTTP {status}");
+        } else {
+            anyhow::bail!("controller returned HTTP {status}: {detail}");
+        }
+    }
+    Ok(resp.json().await?)
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let base = cli.url.trim_end_matches('/');
+    let raw_url = cli
+        .url
+        .or_else(|| std::env::var("SHADE_CONTROLLER_URL").ok())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:8080".into());
+    let base = raw_url.trim_end_matches('/');
     let key = cli.api_key.as_deref();
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
@@ -90,12 +107,8 @@ async fn main() -> anyhow::Result<()> {
 
     match cli.cmd {
         Command::Status => {
-            let st: ClusterStatusResponse = authed(http.get(format!("{base}/api/v1/status")), key)
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+            let st: ClusterStatusResponse =
+                send_json(authed(http.get(format!("{base}/api/v1/status")), key)).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&st)?);
             } else {
@@ -139,12 +152,8 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Command::Verify => {
-            let rep: VerifyReport = authed(http.get(format!("{base}/api/v1/verify")), key)
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+            let rep: VerifyReport =
+                send_json(authed(http.get(format!("{base}/api/v1/verify")), key)).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&rep)?);
             } else {
@@ -159,14 +168,13 @@ async fn main() -> anyhow::Result<()> {
                     println!("  {badge} {:<40} {}", c.name, c.detail);
                 }
             }
+            if !rep.ok {
+                anyhow::bail!("shade self-audit failed core verification checks");
+            }
         }
         Command::Machines => {
-            let list: Vec<MachineView> = authed(http.get(format!("{base}/api/v1/machines")), key)
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+            let list: Vec<MachineView> =
+                send_json(authed(http.get(format!("{base}/api/v1/machines")), key)).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&list)?);
             } else {
@@ -189,12 +197,8 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Command::Cases => {
-            let list: Vec<ShadowCase> = authed(http.get(format!("{base}/api/v1/cases")), key)
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+            let list: Vec<ShadowCase> =
+                send_json(authed(http.get(format!("{base}/api/v1/cases")), key)).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&list)?);
             } else {
@@ -231,14 +235,10 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Command::Fork { machine_id } => {
-            let resp: ForkTriggerResponse = authed(
+            let resp: ForkTriggerResponse = send_json(authed(
                 http.post(format!("{base}/api/v1/machines/{machine_id}/fork")),
                 key,
-            )
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
+            ))
             .await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
@@ -250,18 +250,14 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Command::Contain { machine_id, reason } => {
-            let snap: EgressSnapshot = authed(
+            let snap: EgressSnapshot = send_json(authed(
                 http.post(format!("{base}/api/v1/machines/{machine_id}/contain"))
                     .json(&ContainRequest {
                         reason,
                         ..Default::default()
                     }),
                 key,
-            )
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
+            ))
             .await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&snap)?);
@@ -277,14 +273,10 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Command::Restore { machine_id } => {
-            let snap: EgressSnapshot = authed(
+            let snap: EgressSnapshot = send_json(authed(
                 http.post(format!("{base}/api/v1/machines/{machine_id}/restore")),
                 key,
-            )
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
+            ))
             .await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&snap)?);
@@ -298,18 +290,14 @@ async fn main() -> anyhow::Result<()> {
         Command::Policy {
             action: PolicyCmd::Set { mode, label },
         } => {
-            let st: ClusterStatusResponse = authed(
+            let st: ClusterStatusResponse = send_json(authed(
                 http.put(format!("{base}/api/v1/policy"))
                     .json(&UpdatePolicyRequest {
                         mode,
                         label_selector: label.clone(),
                     }),
                 key,
-            )
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
+            ))
             .await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&st)?);
@@ -323,12 +311,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Export => {
             let val: serde_json::Value =
-                authed(http.get(format!("{base}/api/v1/audit/export")), key)
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?;
+                send_json(authed(http.get(format!("{base}/api/v1/audit/export")), key)).await?;
             println!("{}", serde_json::to_string_pretty(&val)?);
         }
     }
@@ -336,9 +319,30 @@ async fn main() -> anyhow::Result<()> {
 }
 
 fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
+    if max == 0 {
+        return String::new();
+    }
+    let count = s.chars().count();
+    if count <= max {
         s.to_string()
+    } else if max == 1 {
+        "…".to_string()
     } else {
-        format!("{}…", &s[..max.saturating_sub(1)])
+        let prefix: String = s.chars().take(max - 1).collect();
+        format!("{prefix}…")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_handles_ascii_and_multibyte_utf8_without_panicking() {
+        assert_eq!(truncate("short", 10), "short");
+        assert_eq!(truncate("demo-ai-agent-pwned", 10), "demo-ai-a…");
+        assert_eq!(truncate("café—über—🚀-vm", 8), "café—üb…");
+        assert_eq!(truncate("🚀🔥", 1), "…");
+        assert_eq!(truncate("abc", 0), "");
     }
 }

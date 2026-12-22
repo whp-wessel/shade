@@ -107,8 +107,7 @@ impl TwoHeadClassifier {
             FusionConfig::default()
         };
 
-        let model_net_gbdt = load_optional_tree(dir, "model_net_gbdt")
-            .or_else(|| load_optional_tree(dir, "model_net"));
+        let model_net_gbdt = load_optional_tree(dir, "model_net_gbdt");
         let model_net_et = load_optional_tree(dir, "model_net_et");
         let model_host_pmu = load_optional_tree(dir, "model_host_pmu");
         let model_host_nopmu = load_optional_tree(dir, "model_host_nopmu");
@@ -176,36 +175,14 @@ impl TwoHeadClassifier {
         .count()
     }
 
-    fn uses_v4(&self) -> bool {
-        self.config
-            .feature_schema
-            .as_deref()
-            .is_some_and(|s| s.starts_with("v4"))
-    }
-
-    fn uses_v4c(&self) -> bool {
-        self.config
-            .feature_schema
-            .as_deref()
-            .is_some_and(|s| s.starts_with("v4c"))
-    }
-
-    /// Pure stateless probability prediction (no hysteresis/normalizer mutation).
+    /// Pure stateless `v4c_31` probability prediction (zero heap allocations, no state mutation).
     /// Used by Python↔Rust bit-for-bit parity tests, `evaluate()`, and Shadow-Fork host verification.
     pub fn predict_stateless(
         &self,
         pmu_available: bool,
         fv: &FeatureVector,
     ) -> StatelessPrediction {
-        let arr28 = fv.to_array();
-        let v4 = if self.uses_v4c() {
-            fv.to_v4c_array(pmu_available)
-        } else {
-            fv.to_v4_array(pmu_available)
-        };
-        let use_v4 = self.uses_v4();
-        let feat_slice: &[f64] = if use_v4 { &v4 } else { &arr28 };
-
+        let v4 = fv.to_v4c_array(pmu_available);
         let net_lgb_w = self
             .meta_fusion
             .as_ref()
@@ -214,14 +191,14 @@ impl TwoHeadClassifier {
 
         let (p_net, net_raw_w) = match (&self.model_net_gbdt, &self.model_net_et) {
             (Some(mg), Some(me)) => {
-                let pg = mg.predict_slice(feat_slice);
-                let pe = me.predict_slice(feat_slice);
+                let pg = mg.predict_v4(&v4);
+                let pe = me.predict_v4(&v4);
                 let mut probs = [0.0_f64; 5];
                 for c in 0..5 {
                     probs[c] = net_lgb_w * pg.probs[c] + (1.0 - net_lgb_w) * pe.probs[c];
                 }
-                let wg = map_weights_to_raw(&pg.feature_weights, use_v4);
-                let we = map_weights_to_raw(&pe.feature_weights, use_v4);
+                let wg = map_v4_weights_to_raw(&pg.feature_weights);
+                let we = map_v4_weights_to_raw(&pe.feature_weights);
                 let mut w = [0.0_f64; FEATURE_COUNT];
                 for i in 0..FEATURE_COUNT {
                     w[i] = net_lgb_w * wg[i] + (1.0 - net_lgb_w) * we[i];
@@ -229,13 +206,10 @@ impl TwoHeadClassifier {
                 (probs, w)
             }
             (Some(m), None) | (None, Some(m)) => {
-                let pred = m.predict_slice(feat_slice);
-                (
-                    pred.probs,
-                    map_weights_to_raw(&pred.feature_weights, use_v4),
-                )
+                let pred = m.predict_v4(&v4);
+                (pred.probs, map_v4_weights_to_raw(&pred.feature_weights))
             }
-            (None, None) => heuristic_net_fallback(fv),
+            (None, None) => heuristic_net_when_unloaded(fv),
         };
 
         let (host_model, pmu_used) = if pmu_available && self.model_host_pmu.is_some() {
@@ -245,13 +219,10 @@ impl TwoHeadClassifier {
         };
         let (p_host, host_raw_w) = match host_model {
             Some(m) => {
-                let pred = m.predict_slice(feat_slice);
-                (
-                    pred.probs,
-                    map_weights_to_raw(&pred.feature_weights, use_v4),
-                )
+                let pred = m.predict_v4(&v4);
+                (pred.probs, map_v4_weights_to_raw(&pred.feature_weights))
             }
-            None => heuristic_host_fallback(fv, pmu_available),
+            None => heuristic_host_when_unloaded(fv),
         };
 
         let p_fused = if let Some(meta) = &self.meta_fusion {
@@ -313,29 +284,20 @@ impl TwoHeadClassifier {
             p_net,
             p_host,
             p_fused,
+            iso_raw,
             net_raw_w: net_w,
             host_raw_w: host_w,
             pmu_used,
-            ..
         } = self.predict_stateless(pmu_available, fv);
 
         let (template_drift_score, z_scores, baseline_arr) =
             self.normalizer.score_drift(source_point_id, &arr);
         let sibling_anomaly = AnomalyScorer::score(&z_scores, pmu_used);
-        let iso_cal = if let Some(iso) = &self.isoforest {
-            let v4 = if self.uses_v4c() {
-                fv.to_v4c_array(false)
-            } else {
-                fv.to_v4_array(false)
-            };
-            let mut iso_in = [0.0_f64; 27];
-            for (dst, &v4_i) in iso_in.iter_mut().zip(V4_ISO_NOPMU_INDICES.iter()) {
-                *dst = v4[v4_i];
-            }
-            iso.calibrated_score(&iso_in)
-        } else {
-            0.0
-        };
+        let iso_cal = self
+            .isoforest
+            .as_ref()
+            .map(|iso| iso.calibrate_raw(iso_raw))
+            .unwrap_or(0.0);
         let anomaly_score = sibling_anomaly.max(iso_cal);
 
         let (best_idx, best_prob) = p_fused
@@ -491,9 +453,13 @@ impl TwoHeadClassifier {
         self.hysteresis.remove(machine_id);
     }
 
-    /// Prune hysteresis entries for reaped/dead VMs to bound controller memory to O(live VMs).
+    /// Prune hysteresis & normalizer entries for reaped/dead VMs to bound controller memory.
     pub fn prune_hysteresis(&mut self, live_ids: &HashSet<String>) {
         self.hysteresis.retain(|id, _| live_ids.contains(id));
+    }
+
+    pub fn prune_points(&mut self, live_points: &HashSet<String>) {
+        self.normalizer.prune_points(live_points);
     }
 
     pub fn tracked_hysteresis_len(&self) -> usize {
@@ -501,17 +467,11 @@ impl TwoHeadClassifier {
     }
 }
 
-fn map_weights_to_raw(weights: &[f64], use_v4: bool) -> [f64; FEATURE_COUNT] {
+#[inline]
+fn map_v4_weights_to_raw(weights: &[f64; V4_FEATURE_COUNT]) -> [f64; FEATURE_COUNT] {
     let mut out = [0.0_f64; FEATURE_COUNT];
-    if use_v4 {
-        for (v4_i, &w) in weights.iter().take(V4_FEATURE_COUNT).enumerate() {
-            let raw_i = V4_TO_RAW_INDEX[v4_i];
-            out[raw_i] += w;
-        }
-    } else {
-        for (i, &w) in weights.iter().take(FEATURE_COUNT).enumerate() {
-            out[i] = w;
-        }
+    for (v4_i, &w) in weights.iter().enumerate() {
+        out[V4_TO_RAW_INDEX[v4_i]] += w;
     }
     out
 }
@@ -549,7 +509,7 @@ fn load_optional_iso(dir: &Path, stem: &str) -> Option<IsolationForest> {
     }
 }
 
-fn heuristic_net_fallback(fv: &FeatureVector) -> ([f64; 5], [f64; FEATURE_COUNT]) {
+fn heuristic_net_when_unloaded(fv: &FeatureVector) -> ([f64; 5], [f64; FEATURE_COUNT]) {
     let mut p = [0.85, 0.03, 0.04, 0.04, 0.04];
     let mut w = [0.0; FEATURE_COUNT];
     if fv.net_syn_ack_ratio > 4.0 && fv.net_unique_dst_ports_10s >= 12.0 {
@@ -576,10 +536,7 @@ fn heuristic_net_fallback(fv: &FeatureVector) -> ([f64; 5], [f64; FEATURE_COUNT]
     (p, w)
 }
 
-fn heuristic_host_fallback(
-    fv: &FeatureVector,
-    _pmu_available: bool,
-) -> ([f64; 5], [f64; FEATURE_COUNT]) {
+fn heuristic_host_when_unloaded(fv: &FeatureVector) -> ([f64; 5], [f64; FEATURE_COUNT]) {
     let mut p = [0.88, 0.03, 0.03, 0.03, 0.03];
     let mut w = [0.0; FEATURE_COUNT];
     if fv.cpu_util_mean_10s > 0.75

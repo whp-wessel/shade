@@ -69,11 +69,40 @@ fn extract_token(req: &Request) -> Option<String> {
     {
         for pair in query.split('&') {
             if let Some(val) = pair.strip_prefix("token=") {
-                return Some(val.to_string());
+                return Some(percent_decode(val));
             }
         }
     }
     None
+}
+
+/// Minimal RFC 3986 percent-decoder for SSE `?token=` query values (handles base64 `+`, `/`, `=`).
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 pub async fn require_operator_auth(
@@ -132,5 +161,12 @@ mod tests {
 
         let b = AuthConfig::new(Some("op-key".into()), Some("ing-key".into()));
         assert_eq!(b.effective_ingest_key(), Some("ing-key"));
+    }
+
+    #[test]
+    fn percent_decode_handles_base64_special_characters() {
+        assert_eq!(percent_decode("abc%2Bdef%2Fghi%3D"), "abc+def/ghi=");
+        assert_eq!(percent_decode("plain-token_123"), "plain-token_123");
+        assert_eq!(percent_decode("bad%ZZseq%2"), "bad%ZZseq%2");
     }
 }

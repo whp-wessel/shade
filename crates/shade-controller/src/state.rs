@@ -14,7 +14,7 @@ use shade_core::classifier::TwoHeadClassifier;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-use crate::containment::ContainmentEngine;
+use crate::containment::{ContainmentEngine, combine_egress_diffs};
 use crate::db::ShadeDb;
 use crate::shadow::ShadowOrchestrator;
 use crate::virtax::VirtaxClient;
@@ -33,9 +33,16 @@ pub struct WorkerHeartbeat {
     pub pmu_available: bool,
 }
 
+#[derive(Debug, Clone)]
+struct ActiveContainmentInfo {
+    forensic_point_id: Option<String>,
+    egress_diff: Option<String>,
+}
+
 /// Shared runtime state for `shade-controller`.
 /// Uses non-poisoning `parking_lot::Mutex`, async `spawn_blocking` SQLite calls,
-/// and a background dead-VM TTL reaper so controller memory stays O(live VMs).
+/// an in-memory active-containment cache hydrated at startup, and a background dead-VM TTL reaper
+/// so controller memory stays O(live VMs).
 #[derive(Clone)]
 pub struct AppState {
     pub db: ShadeDb,
@@ -46,6 +53,7 @@ pub struct AppState {
     pub stream_tx: broadcast::Sender<StreamEvent>,
     pub auth_enabled: bool,
     machines: Arc<Mutex<HashMap<String, TrackedMachineState>>>,
+    contained_cache: Arc<Mutex<HashMap<String, ActiveContainmentInfo>>>,
     worker_heartbeats: Arc<Mutex<HashMap<String, WorkerHeartbeat>>>,
     policies: Arc<Mutex<(PolicyMode, BTreeMap<String, PolicyMode>)>>,
     pmu_mode: Arc<Mutex<String>>,
@@ -77,6 +85,24 @@ impl AppState {
                 initial_policy
             }
         };
+        let mut initial_contained: HashMap<String, ActiveContainmentInfo> = HashMap::new();
+        if let Ok(snaps) = db.list_all_active_egress_snapshots() {
+            let mut by_mid: HashMap<String, Vec<shade_common::EgressSnapshot>> = HashMap::new();
+            for s in snaps {
+                by_mid.entry(s.machine_id.clone()).or_default().push(s);
+            }
+            for (mid, list) in by_mid {
+                let diff = combine_egress_diffs(&list);
+                let pt = list.iter().find_map(|s| s.forensic_point_id.clone());
+                initial_contained.insert(
+                    mid,
+                    ActiveContainmentInfo {
+                        forensic_point_id: pt,
+                        egress_diff: diff,
+                    },
+                );
+            }
+        }
         Self {
             db,
             virtax,
@@ -86,6 +112,7 @@ impl AppState {
             stream_tx,
             auth_enabled,
             machines: Arc::new(Mutex::new(HashMap::new())),
+            contained_cache: Arc::new(Mutex::new(initial_contained)),
             worker_heartbeats: Arc::new(Mutex::new(HashMap::new())),
             policies: Arc::new(Mutex::new((global, db_scoped))),
             pmu_mode: Arc::new(Mutex::new("probing".into())),
@@ -125,7 +152,7 @@ impl AppState {
 
     pub fn prune_stale_machines(&self, max_stale_sec: i64) -> usize {
         let now = Utc::now();
-        let (pruned, live_ids): (usize, HashSet<String>) = {
+        let (pruned, live_ids, live_points): (usize, HashSet<String>, HashSet<String>) = {
             let mut map = self.machines.lock();
             let before = map.len();
             map.retain(|_, m| {
@@ -135,10 +162,17 @@ impl AppState {
                 (now - m.view.last_seen).num_seconds() <= max_stale_sec
             });
             let ids = map.keys().cloned().collect();
-            (before.saturating_sub(map.len()), ids)
+            let pts = map
+                .values()
+                .filter_map(|m| m.view.source_point_id.clone())
+                .collect();
+            (before.saturating_sub(map.len()), ids, pts)
         };
+        self.orchestrator.guardrails().prune_expired();
         if pruned > 0 {
-            self.classifier.lock().prune_hysteresis(&live_ids);
+            let mut clf = self.classifier.lock();
+            clf.prune_hysteresis(&live_ids);
+            clf.prune_points(&live_points);
         }
         pruned
     }
@@ -153,9 +187,8 @@ impl AppState {
 
     pub fn cluster_status(&self) -> ClusterStatusResponse {
         let (policy_mode, label_policies) = self.policies.lock().clone();
-        let machines = self.machines.lock();
-        let tracked_machines = machines.len();
-        let contained_machines = machines.values().filter(|m| m.view.is_contained).count();
+        let tracked_machines = self.machines.lock().len();
+        let contained_machines = self.contained_cache.lock().len();
         let pmu_mode = self.pmu_mode.lock().clone();
 
         ClusterStatusResponse {
@@ -295,27 +328,12 @@ impl AppState {
             )
         };
 
-        let active_snaps = self
-            .db
-            .get_active_egress_snapshots_async(win.machine_id.clone())
-            .await
-            .unwrap_or_default();
-        let is_contained = !active_snaps.is_empty();
-        let combined_diff = if is_contained {
-            Some(
-                active_snaps
-                    .iter()
-                    .filter_map(|s| s.egress_diff.as_deref())
-                    .collect::<Vec<_>>()
-                    .join(" | "),
-            )
-            .filter(|s| !s.is_empty())
-        } else {
-            None
-        };
-        let forensic_pt = active_snaps
-            .iter()
-            .find_map(|s| s.forensic_point_id.clone());
+        let cached_cont = self.contained_cache.lock().get(&win.machine_id).cloned();
+        let is_contained = cached_cont.is_some();
+        let combined_diff = cached_cont.as_ref().and_then(|c| c.egress_diff.clone());
+        let forensic_pt = cached_cont
+            .as_ref()
+            .and_then(|c| c.forensic_point_id.clone());
 
         let (view, should_trigger_fork, prev_tier) = {
             let mut map = self.machines.lock();
@@ -403,7 +421,9 @@ impl AppState {
             .stream_tx
             .send(StreamEvent::MachineUpdated(Box::new(view.clone())));
 
-        if eval.trigger_shadow_fork && prev_tier == RiskTier::Green && !is_contained {
+        let escalated = (prev_tier == RiskTier::Green && eval.risk_tier != RiskTier::Green)
+            || (prev_tier == RiskTier::Amber && eval.risk_tier == RiskTier::Red);
+        if eval.trigger_shadow_fork && escalated && !is_contained {
             let alert = AlertRecord {
                 id: Uuid::new_v4().to_string(),
                 machine_id: win.machine_id.clone(),
@@ -541,14 +561,7 @@ impl AppState {
             {
                 Ok(snaps) => {
                     contained_now = true;
-                    combined_diff = Some(
-                        snaps
-                            .iter()
-                            .filter_map(|s| s.egress_diff.as_deref())
-                            .collect::<Vec<_>>()
-                            .join(" | "),
-                    )
-                    .filter(|s| !s.is_empty());
+                    combined_diff = combine_egress_diffs(&snaps);
                     final_case.containment_applied = true;
                     let _ = self.db.upsert_case_async(final_case.clone()).await;
                     let _ = self
@@ -566,6 +579,15 @@ impl AppState {
         }
 
         {
+            if contained_now {
+                self.contained_cache.lock().insert(
+                    machine_id.clone(),
+                    ActiveContainmentInfo {
+                        forensic_point_id: final_case.point_id.clone(),
+                        egress_diff: combined_diff.clone(),
+                    },
+                );
+            }
             let mut map = self.machines.lock();
             if let Some(m) = map.get_mut(&machine_id) {
                 m.view.active_case_id = None;
@@ -596,30 +618,49 @@ impl AppState {
         forensic_point: Option<String>,
         diff: Option<String>,
     ) {
-        let mut map = self.machines.lock();
-        if let Some(m) = map.get_mut(machine_id) {
-            m.view.is_contained = true;
-            m.view.risk_tier = RiskTier::Contained;
-            if forensic_point.is_some() {
-                m.view.forensic_point_id = forensic_point;
+        self.contained_cache.lock().insert(
+            machine_id.to_string(),
+            ActiveContainmentInfo {
+                forensic_point_id: forensic_point.clone(),
+                egress_diff: diff.clone(),
+            },
+        );
+        {
+            let mut map = self.machines.lock();
+            if let Some(m) = map.get_mut(machine_id) {
+                m.view.is_contained = true;
+                m.view.risk_tier = RiskTier::Contained;
+                if forensic_point.is_some() {
+                    m.view.forensic_point_id = forensic_point;
+                }
+                m.view.containment_diff = diff;
+                let _ = self
+                    .stream_tx
+                    .send(StreamEvent::MachineUpdated(Box::new(m.view.clone())));
             }
-            m.view.containment_diff = diff;
-            let _ = self
-                .stream_tx
-                .send(StreamEvent::MachineUpdated(Box::new(m.view.clone())));
         }
+        let _ = self
+            .stream_tx
+            .send(StreamEvent::Status(self.cluster_status()));
     }
 
     pub fn mark_machine_restored(&self, machine_id: &str) {
-        let mut map = self.machines.lock();
-        if let Some(m) = map.get_mut(machine_id) {
-            m.view.is_contained = false;
-            m.view.containment_diff = None;
-            m.view.risk_tier = RiskTier::Green;
-            let _ = self
-                .stream_tx
-                .send(StreamEvent::MachineUpdated(Box::new(m.view.clone())));
+        self.contained_cache.lock().remove(machine_id);
+        self.classifier.lock().clear_hysteresis(machine_id);
+        {
+            let mut map = self.machines.lock();
+            if let Some(m) = map.get_mut(machine_id) {
+                m.view.is_contained = false;
+                m.view.containment_diff = None;
+                m.view.risk_tier = RiskTier::Green;
+                let _ = self
+                    .stream_tx
+                    .send(StreamEvent::MachineUpdated(Box::new(m.view.clone())));
+            }
         }
+        let _ = self
+            .stream_tx
+            .send(StreamEvent::Status(self.cluster_status()));
     }
 }
 
@@ -761,5 +802,80 @@ mod tests {
             false,
         );
         assert_eq!(state.cluster_status().policy_mode, PolicyMode::ShadowVerify);
+    }
+
+    #[test]
+    fn startup_hydrates_contained_count_and_restore_clears_hysteresis() {
+        let mock = Arc::new(MockVirtaxClient::new());
+        let db = ShadeDb::open_in_memory().unwrap();
+        db.save_egress_snapshot(&shade_common::EgressSnapshot {
+            machine_id: "mch_persisted".into(),
+            net_name: "eth0".into(),
+            prior_policy: shade_common::EgressPolicy::Everything,
+            contained_policy: shade_common::EgressPolicy::Nothing,
+            profile_name: Some("deny_all".into()),
+            egress_diff: Some("eth0: allow -> deny".into()),
+            forensic_point_id: Some("pnt_f".into()),
+            case_id: Some("case_f".into()),
+            contained_at: Utc::now(),
+            restored_at: None,
+        })
+        .unwrap();
+
+        let clf = Arc::new(Mutex::new(
+            TwoHeadClassifier::load_from_dir(Path::new("/nonexistent")).unwrap(),
+        ));
+        // Build hysteresis for mch_persisted
+        let scanner = FeatureVector {
+            net_syn_ack_ratio: 20.0,
+            net_unique_dst_ports_10s: 120.0,
+            ..Default::default()
+        };
+        clf.lock().evaluate("mch_persisted", None, false, &scanner);
+        assert_eq!(clf.lock().tracked_hysteresis_len(), 1);
+
+        let guard = ShadowGuardrails::new(GuardrailConfig::default());
+        let orch = ShadowOrchestrator::new(
+            mock.clone(),
+            Arc::new(db.clone()),
+            guard,
+            clf.clone(),
+            None,
+            Arc::new(|_| {}),
+        );
+        let cont = ContainmentEngine::new(
+            mock.clone(),
+            db.clone(),
+            ContainmentProfileConfig::default(),
+            None,
+        );
+        let (tx, mut rx) = broadcast::channel(16);
+        let state = AppState::new(
+            db,
+            mock,
+            clf.clone(),
+            orch,
+            cont,
+            tx,
+            PolicyMode::Observe,
+            false,
+        );
+        assert_eq!(
+            state.cluster_status().contained_machines,
+            1,
+            "startup must hydrate contained_machines count from SQLite"
+        );
+
+        state.mark_machine_restored("mch_persisted");
+        assert_eq!(state.cluster_status().contained_machines, 0);
+        assert_eq!(
+            clf.lock().tracked_hysteresis_len(),
+            0,
+            "restore must clear classifier hysteresis"
+        );
+        assert!(
+            matches!(rx.try_recv(), Ok(StreamEvent::Status(_))),
+            "restore must broadcast Status over SSE"
+        );
     }
 }

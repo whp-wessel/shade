@@ -1,5 +1,8 @@
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 /// Linux `perf_event_open` hardware PMU collector with automatic graceful degradation.
@@ -60,11 +63,13 @@ const PERF_FORMAT_TOTAL_TIME_ENABLED: u64 = 1 << 0;
 const PERF_FORMAT_TOTAL_TIME_RUNNING: u64 = 1 << 1;
 const PERF_FLAG_FD_CLOEXEC: u64 = 1 << 3;
 
+#[cfg(target_os = "linux")]
 struct CounterPair {
     fd: OwnedFd,
     prev_scaled: u64,
 }
 
+#[cfg(target_os = "linux")]
 struct TidCounters {
     instructions: CounterPair,
     cycles: CounterPair,
@@ -74,12 +79,14 @@ struct TidCounters {
     branch_misses: Option<CounterPair>,
 }
 
+#[cfg(target_os = "linux")]
 pub struct PmuCollector {
     available: bool,
     // vmm_pid -> (tid -> TidCounters)
     pids: HashMap<u32, HashMap<u32, TidCounters>>,
 }
 
+#[cfg(target_os = "linux")]
 impl PmuCollector {
     pub fn probe_and_new() -> Self {
         let ok = open_hw_counter(0, PERF_COUNT_HW_INSTRUCTIONS).is_some()
@@ -173,6 +180,7 @@ impl PmuCollector {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn list_process_tids(pid: u32) -> Vec<u32> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(format!("/proc/{pid}/task")) else {
@@ -194,6 +202,7 @@ fn list_process_tids(pid: u32) -> Vec<u32> {
     out
 }
 
+#[cfg(target_os = "linux")]
 fn open_tid_counters(tid: u32) -> Option<TidCounters> {
     let tid_i32 = tid as i32;
     let ins_fd = open_hw_counter(tid_i32, PERF_COUNT_HW_INSTRUCTIONS)?;
@@ -234,6 +243,7 @@ fn open_tid_counters(tid: u32) -> Option<TidCounters> {
     Some(tc)
 }
 
+#[cfg(target_os = "linux")]
 fn open_hw_counter(tid: i32, config: u64) -> Option<OwnedFd> {
     let mut attr: PerfEventAttr = unsafe { std::mem::zeroed() };
     attr.type_ = PERF_TYPE_HARDWARE;
@@ -260,6 +270,7 @@ fn open_hw_counter(tid: i32, config: u64) -> Option<OwnedFd> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn read_delta(pair: &mut CounterPair) -> u64 {
     let mut val = PerfReadVal::default();
     let n = unsafe {

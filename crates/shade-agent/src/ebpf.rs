@@ -435,11 +435,34 @@ impl EbpfCollector {
                     );
                 }
                 (in_r, eg_r) => {
+                    // Clean up any half-attached link so retries never stack duplicate TCX hooks
+                    let in_err = match in_r {
+                        Some(Ok(link)) => {
+                            if let Some(prog) = self.bpf.program_mut(in_prog_name)
+                                && let Ok(sc) = <&mut SchedClassifier>::try_from(prog)
+                            {
+                                let _ = sc.detach(link);
+                            }
+                            None
+                        }
+                        other => Some(format!("{other:?}")),
+                    };
+                    let eg_err = match eg_r {
+                        Some(Ok(link)) => {
+                            if let Some(prog) = self.bpf.program_mut(eg_prog_name)
+                                && let Ok(sc) = <&mut SchedClassifier>::try_from(prog)
+                            {
+                                let _ = sc.detach(link);
+                            }
+                            None
+                        }
+                        other => Some(format!("{other:?}")),
+                    };
                     tracing::warn!(
                         ifindex = idx,
-                        ingress = ?in_r,
-                        egress = ?eg_r,
-                        "failed to attach TCX hooks to TAP (will retry next reconcile)"
+                        ingress = ?in_err,
+                        egress = ?eg_err,
+                        "failed to attach TCX hooks to TAP (partial link detached; will retry next reconcile)"
                     );
                 }
             }
@@ -650,10 +673,14 @@ fn setup_transparent_sinkhole_veth(
     let peer_dev = &cfg.veth_peer_name;
     let ip_cidr = format!("{}/32", cfg.sinkhole_ipv4);
 
-    if !Path::new(&format!("/sys/class/net/{host_dev}")).exists() {
-        run_ip(&[
+    if !Path::new(&format!("/sys/class/net/{host_dev}")).exists()
+        && let Err(err) = run_ip(&[
             "link", "add", host_dev, "type", "veth", "peer", "name", peer_dev,
-        ])?;
+        ])
+        && !Path::new(&format!("/sys/class/net/{host_dev}")).exists()
+    {
+        // Only fail if the interface still doesn't exist (handles concurrent startup race with shade-sinkhole)
+        return Err(err);
     }
     run_ip(&["link", "set", host_dev, "arp", "off", "up"])?;
     run_ip(&["link", "set", peer_dev, "arp", "off", "up"])?;
@@ -670,14 +697,25 @@ fn setup_transparent_sinkhole_veth(
 }
 
 fn run_ip(args: &[&str]) -> Result<()> {
-    let status = std::process::Command::new("ip")
+    let mut child = std::process::Command::new("ip")
         .args(args)
-        .status()
-        .with_context(|| format!("failed to run `ip {}`", args.join(" ")))?;
-    if !status.success() {
-        anyhow::bail!("`ip {}` exited with {status}", args.join(" "));
+        .spawn()
+        .with_context(|| format!("failed to spawn `ip {}`", args.join(" ")))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                anyhow::bail!("`ip {}` exited with {status}", args.join(" "));
+            }
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("`ip {}` timed out after 5s", args.join(" "));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    Ok(())
 }
 
 fn read_mac(path: &str) -> Result<[u8; 6]> {

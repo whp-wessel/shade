@@ -12,14 +12,15 @@ use chrono::Utc;
 use futures::stream::Stream;
 use rust_embed::RustEmbed;
 use shade_common::{
-    ContainRequest, FeatureIngestBatch, FeatureVector, ForkTriggerResponse, SinkholeIngestBatch,
-    ThreatClass, UpdatePolicyRequest, VerifyCheck, VerifyReport,
+    ContainRequest, FeatureIngestBatch, FeatureVector, ForkTriggerResponse, ShadeError,
+    SinkholeIngestBatch, ThreatClass, UpdatePolicyRequest, VerifyCheck, VerifyReport,
 };
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::auth::{AuthConfig, require_ingest_auth, require_operator_auth};
+use crate::containment::combine_egress_diffs;
 use crate::state::AppState;
 use crate::virtax::{build_quarantine_egress, verify_quarantine_egress_policy};
 
@@ -185,7 +186,7 @@ async fn run_verify(State(state): State<AppState>) -> impl IntoResponse {
     let bench_vecs = build_diverse_benchmark_vectors();
     let (schema, loaded_count, latency_us) = {
         let clf = state.classifier.lock();
-        let schema = clf.feature_schema().unwrap_or("legacy_28").to_string();
+        let schema = clf.feature_schema().unwrap_or("v4c_31").to_string();
         let loaded = clf.models_loaded_count();
         let t0 = Instant::now();
         for fv in &bench_vecs {
@@ -291,7 +292,7 @@ async fn run_verify(State(state): State<AppState>) -> impl IntoResponse {
         },
     ];
 
-    let ok = privacy_ok && q_verified && loaded_count >= 5;
+    let ok = privacy_ok && q_verified && loaded_count >= 5 && latency_us < 1000.0;
     Json(VerifyReport {
         ok,
         checked_at: Utc::now(),
@@ -299,6 +300,18 @@ async fn run_verify(State(state): State<AppState>) -> impl IntoResponse {
         feature_schema: schema,
         checks,
     })
+}
+
+fn map_shade_error(err: ShadeError) -> (StatusCode, String) {
+    let status = match &err {
+        ShadeError::NotFound(_) => StatusCode::NOT_FOUND,
+        ShadeError::Guardrail(_) => StatusCode::CONFLICT,
+        ShadeError::InvalidInput(_) | ShadeError::QuarantineSafety(_) => StatusCode::BAD_REQUEST,
+        ShadeError::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
+        ShadeError::Virtax(_) => StatusCode::BAD_GATEWAY,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, err.to_string())
 }
 
 async fn list_machines(State(state): State<AppState>) -> impl IntoResponse {
@@ -319,8 +332,15 @@ async fn manual_fork(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> std::result::Result<impl IntoResponse, (StatusCode, String)> {
-    let (suspected, conf, attrs) = state
-        .get_machine_view(&id)
+    let tracked = state.get_machine_view(&id);
+    if tracked.is_none() {
+        state
+            .virtax
+            .get_machine(&id)
+            .await
+            .map_err(map_shade_error)?;
+    }
+    let (suspected, conf, attrs) = tracked
         .map(|m| (m.predicted_class, m.confidence, m.top_attributions))
         .unwrap_or((ThreatClass::Benign, 0.5, vec![]));
 
@@ -333,7 +353,7 @@ async fn manual_fork(
             attrs,
             true,
         )
-        .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
+        .map_err(map_shade_error)?;
 
     Ok(Json(ForkTriggerResponse {
         case_id,
@@ -368,16 +388,9 @@ async fn contain_machine(
             None,
         )
         .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+        .map_err(map_shade_error)?;
 
-    let diff = Some(
-        snaps
-            .iter()
-            .filter_map(|s| s.egress_diff.as_deref())
-            .collect::<Vec<_>>()
-            .join(" | "),
-    )
-    .filter(|s| !s.is_empty());
+    let diff = combine_egress_diffs(&snaps);
     let first = snaps.first().cloned().ok_or_else(|| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -396,7 +409,7 @@ async fn restore_machine(
         .containment
         .restore_machine(&id, "operator")
         .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+        .map_err(map_shade_error)?;
 
     state.mark_machine_restored(&id);
     let first = snaps.into_iter().next().ok_or_else(|| {
@@ -496,21 +509,16 @@ async fn serve_ui(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let key = if path.is_empty() { "index.html" } else { path };
 
-    let asset = UiAssets::get(key).or_else(|| UiAssets::get("index.html"));
-    match asset {
-        Some(content) => {
-            let mime = mime_for_path(if UiAssets::get(key).is_some() {
-                key
-            } else {
-                "index.html"
-            });
-            (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, mime)],
-                content.data.into_owned(),
-            )
-                .into_response()
-        }
+    let resolved = UiAssets::get(key)
+        .map(|c| (key, c))
+        .or_else(|| UiAssets::get("index.html").map(|c| ("index.html", c)));
+    match resolved {
+        Some((asset_path, content)) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, mime_for_path(asset_path))],
+            content.data.into_owned(),
+        )
+            .into_response(),
         None => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
@@ -531,8 +539,14 @@ fn mime_for_path(path: &str) -> &'static str {
         "image/svg+xml"
     } else if path.ends_with(".png") {
         "image/png"
+    } else if path.ends_with(".webp") {
+        "image/webp"
+    } else if path.ends_with(".ico") {
+        "image/x-icon"
     } else if path.ends_with(".json") {
         "application/json"
+    } else if path.ends_with(".txt") {
+        "text/plain; charset=utf-8"
     } else if path.ends_with(".woff2") {
         "font/woff2"
     } else {
@@ -584,7 +598,7 @@ mod tests {
         );
         let (tx, _) = broadcast::channel(16);
         let state = AppState::new(db, mock, clf, orch, cont, tx, PolicyMode::Observe, true);
-        let auth = AuthConfig::new(Some("op-secret".into()), Some("ingest-secret".into()));
+        let auth = AuthConfig::new(Some("op+secret/1=".into()), Some("ingest-secret".into()));
         let app = build_router(state, auth, &["http://127.0.0.1:8080".into()]);
 
         // 1. Public health endpoint succeeds without token
@@ -626,13 +640,13 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
-        // 3. Operator endpoint accepts op-secret
+        // 3. Operator endpoint accepts op+secret/1=
         let res = app
             .clone()
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/status")
-                    .header(header::AUTHORIZATION, "Bearer op-secret")
+                    .header(header::AUTHORIZATION, "Bearer op+secret/1=")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -645,7 +659,7 @@ mod tests {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/v1/status?token=op-secret")
+                    .uri("/api/v1/status?token=op%2Bsecret%2F1%3D")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -653,12 +667,12 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
-        // ...but accepted STRICTLY on `/api/v1/stream` for browser EventSource SSE!
+        // ...but accepted STRICTLY on `/api/v1/stream` (including percent-encoded special chars)!
         let res = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/v1/stream?token=op-secret")
+                    .uri("/api/v1/stream?token=op%2Bsecret%2F1%3D")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -666,7 +680,22 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
 
-        // 5. Ingest endpoint rejects op-secret, accepts ingest-secret
+        // 5. Forking a nonexistent machine returns 404 (never 200 with a doomed background case)
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/machines/mch_does_not_exist/fork")
+                    .header(header::AUTHORIZATION, "Bearer op+secret/1=")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        // 6. Ingest endpoint rejects op key, accepts ingest-secret
         let empty_sink = r#"{"sinkhole_id":"s0","events":[]}"#;
         let res = app
             .clone()
@@ -675,7 +704,7 @@ mod tests {
                     .method(Method::POST)
                     .uri("/api/v1/ingest/sinkhole")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .header(header::AUTHORIZATION, "Bearer op-secret")
+                    .header(header::AUTHORIZATION, "Bearer op+secret/1=")
                     .body(Body::from(empty_sink))
                     .unwrap(),
             )

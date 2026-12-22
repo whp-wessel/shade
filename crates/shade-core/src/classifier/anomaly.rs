@@ -5,9 +5,11 @@ use shade_common::{FEATURE_COUNT, Result, ShadeError};
 
 use crate::io::read_json_or_gz;
 
-#[derive(Debug, Clone, Deserialize)]
+const LEAF_SENTINEL: u16 = u16::MAX;
+
+#[derive(Debug, Deserialize)]
 #[serde(untagged)]
-enum IsoNode {
+enum IsoNodeWire {
     Leaf {
         n: usize,
     },
@@ -19,20 +21,19 @@ enum IsoNode {
     },
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct IsoTree {
-    nodes: Vec<IsoNode>,
+#[derive(Debug, Deserialize)]
+struct IsoTreeWire {
+    nodes: Vec<IsoNodeWire>,
 }
 
-/// Pure-Rust Isolation Forest loaded from `models/isoforest.json(.gz)` (1:1 match to sklearn).
-#[derive(Debug, Clone, Deserialize)]
-pub struct IsolationForest {
-    pub max_samples: usize,
+#[derive(Debug, Deserialize)]
+struct IsoForestWire {
+    max_samples: usize,
     #[serde(default = "default_pivot")]
-    pub raw_pivot: f64,
+    raw_pivot: f64,
     #[serde(default = "default_slope")]
-    pub raw_slope: f64,
-    trees: Vec<IsoTree>,
+    raw_slope: f64,
+    trees: Vec<IsoTreeWire>,
 }
 
 fn default_pivot() -> f64 {
@@ -42,52 +43,127 @@ fn default_slope() -> f64 {
     12.0
 }
 
+/// Cache-compact 16-byte Isolation Forest node packed into one flat array across all trees.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct PackedIsoNode {
+    thr: f32,
+    left: u32,
+    right_or_n: u32,
+    feature: u16,
+    _pad: u16,
+}
+
+/// Pure-Rust, zero-allocation Isolation Forest loaded from `models/isoforest.json.gz`.
+#[derive(Debug, Clone)]
+pub struct IsolationForest {
+    raw_pivot: f64,
+    raw_slope: f64,
+    inv_c_n: f64,
+    inv_n_trees: f64,
+    nodes: Vec<PackedIsoNode>,
+    roots: Vec<u32>,
+}
+
 impl IsolationForest {
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
         let raw = read_json_or_gz(path.as_ref(), "isoforest")?;
-        serde_json::from_str(&raw).map_err(|e| {
+        Self::from_json_str(&raw).map_err(|e| {
             ShadeError::Classifier(format!("parse isoforest {}: {e}", path.as_ref().display()))
         })
     }
 
-    pub fn raw_anomaly_score(&self, features: &[f64]) -> f64 {
-        if self.trees.is_empty() {
-            return 0.0;
-        }
-        let mut path_sum = 0.0_f64;
-        for tree in &self.trees {
-            let mut idx = 0usize;
-            let mut depth = 0usize;
-            while let Some(node) = tree.nodes.get(idx) {
-                match node {
-                    IsoNode::Leaf { n } => {
-                        path_sum += (depth as f64) + average_path_length(*n);
-                        break;
+    pub fn from_json_str(raw: &str) -> std::result::Result<Self, serde_json::Error> {
+        let wire: IsoForestWire = serde_json::from_str(raw)?;
+        let total_nodes: usize = wire.trees.iter().map(|t| t.nodes.len()).sum();
+        let mut nodes = Vec::with_capacity(total_nodes);
+        let mut roots = Vec::with_capacity(wire.trees.len());
+
+        for tree in wire.trees {
+            if tree.nodes.is_empty() {
+                continue;
+            }
+            let base = nodes.len() as u32;
+            roots.push(base);
+            for nd in tree.nodes {
+                match nd {
+                    IsoNodeWire::Leaf { n } => {
+                        nodes.push(PackedIsoNode {
+                            thr: 0.0,
+                            left: 0,
+                            right_or_n: n as u32,
+                            feature: LEAF_SENTINEL,
+                            _pad: 0,
+                        });
                     }
-                    IsoNode::Split { f, thr, l, r } => {
-                        let val = features.get(*f).copied().unwrap_or(0.0);
-                        let clean = if val.is_finite() { val } else { 0.0 };
-                        idx = if (clean as f32) <= (*thr as f32) {
-                            *l
-                        } else {
-                            *r
-                        };
-                        depth += 1;
-                        if depth > 64 {
-                            path_sum += depth as f64;
-                            break;
-                        }
+                    IsoNodeWire::Split { f, thr, l, r } => {
+                        nodes.push(PackedIsoNode {
+                            thr: thr as f32,
+                            left: base + l as u32,
+                            right_or_n: base + r as u32,
+                            feature: f as u16,
+                            _pad: 0,
+                        });
                     }
                 }
             }
         }
-        let mean_depth = path_sum / (self.trees.len() as f64);
-        let c_n = average_path_length(self.max_samples).max(1e-6);
-        2.0_f64.powf(-mean_depth / c_n).clamp(0.0, 1.0)
+
+        let inv_n_trees = if roots.is_empty() {
+            0.0
+        } else {
+            1.0 / (roots.len() as f64)
+        };
+        let inv_c_n = 1.0 / average_path_length(wire.max_samples).max(1e-6);
+
+        Ok(Self {
+            raw_pivot: wire.raw_pivot,
+            raw_slope: wire.raw_slope,
+            inv_c_n,
+            inv_n_trees,
+            nodes,
+            roots,
+        })
     }
 
-    pub fn calibrated_score(&self, features: &[f64]) -> f64 {
-        let raw = self.raw_anomaly_score(features);
+    pub fn raw_anomaly_score(&self, features: &[f64]) -> f64 {
+        if self.roots.is_empty() {
+            return 0.0;
+        }
+        let mut f32_feats = [0.0_f32; 27];
+        for (dst, &v) in f32_feats.iter_mut().zip(features.iter()) {
+            *dst = if v.is_finite() { v as f32 } else { 0.0_f32 };
+        }
+
+        let nodes = self.nodes.as_slice();
+        let mut path_sum = 0.0_f64;
+
+        for &root in &self.roots {
+            let mut idx = root as usize;
+            let mut depth = 0usize;
+            while let Some(&node) = nodes.get(idx) {
+                if node.feature == LEAF_SENTINEL {
+                    path_sum += (depth as f64) + average_path_length(node.right_or_n as usize);
+                    break;
+                }
+                let val = f32_feats.get(node.feature as usize).copied().unwrap_or(0.0);
+                idx = if val <= node.thr {
+                    node.left as usize
+                } else {
+                    node.right_or_n as usize
+                };
+                depth += 1;
+                if depth > 64 {
+                    path_sum += depth as f64;
+                    break;
+                }
+            }
+        }
+        let mean_depth = path_sum * self.inv_n_trees;
+        2.0_f64.powf(-mean_depth * self.inv_c_n).clamp(0.0, 1.0)
+    }
+
+    pub fn calibrate_raw(&self, raw: f64) -> f64 {
         let z = self.raw_slope * (raw - self.raw_pivot);
         (1.0 / (1.0 + (-z).exp())).clamp(0.0, 1.0)
     }
@@ -152,7 +228,7 @@ mod tests {
                 ]}
             ]
         }"#;
-        let iso: IsolationForest = serde_json::from_str(json).unwrap();
+        let iso = IsolationForest::from_json_str(json).unwrap();
         let inlier = iso.raw_anomaly_score(&[1.0]);
         let outlier = iso.raw_anomaly_score(&[99.0]);
         assert!(

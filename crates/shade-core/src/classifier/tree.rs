@@ -1,14 +1,16 @@
 use std::path::Path;
 
 use serde::Deserialize;
-use shade_common::{Result, ShadeError};
+use shade_common::{Result, ShadeError, V4_FEATURE_COUNT};
 
 use crate::io::read_json_or_gz;
 
-/// Legacy Random Forest node (leaf stores full 5-class probability vector).
-#[derive(Debug, Clone, Deserialize)]
+const LEAF_SENTINEL: u16 = u16::MAX;
+
+/// Deserialization wire format for Random Forest / ExtraTrees nodes.
+#[derive(Debug, Deserialize)]
 #[serde(untagged)]
-enum RfNode {
+enum RfNodeWire {
     Leaf {
         leaf: [f64; 5],
     },
@@ -20,15 +22,15 @@ enum RfNode {
     },
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct RfTree {
-    nodes: Vec<RfNode>,
+#[derive(Debug, Deserialize)]
+struct RfTreeWire {
+    nodes: Vec<RfNodeWire>,
 }
 
-/// LightGBM / GBDT node (scalar additive leaf log-odds value + NaN routing).
-#[derive(Debug, Clone, Deserialize)]
+/// Deserialization wire format for LightGBM / GBDT nodes.
+#[derive(Debug, Deserialize)]
 #[serde(untagged)]
-enum GbdtNode {
+enum GbdtNodeWire {
     Leaf {
         v: f64,
     },
@@ -38,7 +40,7 @@ enum GbdtNode {
         l: usize,
         r: usize,
         #[serde(default = "default_true")]
-        dl: bool, // default_left for NaN/non-finite
+        dl: bool,
     },
 }
 
@@ -46,34 +48,25 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct GbdtTree {
-    /// Target class index `0..5` that this additive tree contributes to.
+#[derive(Debug, Deserialize)]
+struct GbdtTreeWire {
     cls: usize,
-    nodes: Vec<GbdtNode>,
+    nodes: Vec<GbdtNodeWire>,
 }
 
-/// Pure-Rust decision-tree ensemble supporting BOTH:
-///   - `"model_type": "gbdt"` (LightGBM multi-class additive log-odds + temperature softmax)
-///   - `"model_type": "rf"`   (Random Forest / ExtraTrees leaf-averaged probabilities)
-///
-/// Supports plain `.json` and gzip-compressed `.json.gz`, executes in < 50 µs with zero
-/// native dependencies, and computes per-feature attributions.
-#[derive(Debug, Clone, Deserialize)]
-pub struct TreeEnsemble {
-    pub head: String,
+#[derive(Debug, Deserialize)]
+struct TreeEnsembleWire {
+    head: String,
     #[serde(default = "default_model_type")]
-    pub model_type: String,
+    model_type: String,
     #[serde(default)]
-    pub feature_indices: Vec<usize>,
-    #[serde(default)]
-    pub init_scores: [f64; 5],
+    init_scores: [f64; 5],
     #[serde(default = "default_one")]
-    pub temperature: f64,
+    temperature: f64,
     #[serde(default)]
-    trees: Vec<RfTree>,
+    trees: Vec<RfTreeWire>,
     #[serde(default)]
-    gbdt_trees: Vec<GbdtTree>,
+    gbdt_trees: Vec<GbdtTreeWire>,
 }
 
 fn default_model_type() -> String {
@@ -84,163 +77,315 @@ fn default_one() -> f64 {
     1.0
 }
 
+/// Cache-compact 16-byte RF/ExtraTrees node packed into one contiguous array for all trees.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct PackedRfNode {
+    thr: f32,
+    left: u32,
+    right_or_leaf: u32,
+    feature: u16,
+    _pad: u16,
+}
+
+/// Contiguous packed GBDT node (exact `f64` threshold & leaf value parity with LightGBM).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct PackedGbdtNode {
+    val_or_thr: f64,
+    left: u32,
+    right: u32,
+    feature: u16,
+    default_left: u8,
+    _pad: u8,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct GbdtTreeRoot {
+    root: u32,
+    cls: u8,
+}
+
+/// Cache-compact, zero-allocation pure-Rust decision-tree ensemble supporting:
+///   - `"model_type": "gbdt"` (LightGBM additive log-odds + temperature softmax)
+///   - `"model_type": "rf"`   (Random Forest / ExtraTrees leaf-averaged probabilities)
+///
+/// Compiles deserialized `.json(.gz)` trees once at load time into flat contiguous arrays so
+/// inference runs with zero heap allocations and minimal L1/L2 cache misses.
+#[derive(Debug, Clone)]
+pub struct TreeEnsemble {
+    pub head: String,
+    is_gbdt: bool,
+    init_scores: [f64; 5],
+    inv_temperature: f64,
+    // Packed RF / ExtraTrees storage
+    rf_nodes: Vec<PackedRfNode>,
+    rf_leaves: Vec<[f64; 5]>,
+    rf_roots: Vec<u32>,
+    // Packed GBDT storage
+    gbdt_nodes: Vec<PackedGbdtNode>,
+    gbdt_roots: Vec<GbdtTreeRoot>,
+}
+
 #[derive(Debug, Clone)]
 pub struct EnsemblePrediction {
     pub probs: [f64; 5],
-    pub raw_logits: [f64; 5],
-    pub feature_weights: Vec<f64>,
+    pub feature_weights: [f64; V4_FEATURE_COUNT],
 }
 
 impl TreeEnsemble {
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
         let raw = read_json_or_gz(path.as_ref(), "model")?;
-        serde_json::from_str(&raw).map_err(|e| {
+        Self::from_json_str(&raw).map_err(|e| {
             ShadeError::Classifier(format!("parse model {}: {e}", path.as_ref().display()))
         })
     }
 
-    pub fn predict_slice(&self, features: &[f64]) -> EnsemblePrediction {
-        if self.model_type == "gbdt" {
-            self.predict_gbdt(features)
-        } else {
-            self.predict_rf(features)
-        }
+    pub fn from_json_str(raw: &str) -> std::result::Result<Self, serde_json::Error> {
+        let wire: TreeEnsembleWire = serde_json::from_str(raw)?;
+        Ok(Self::compile(wire))
     }
 
-    pub fn predict(&self, features: &[f64]) -> EnsemblePrediction {
-        self.predict_slice(features)
-    }
+    fn compile(wire: TreeEnsembleWire) -> Self {
+        let is_gbdt = wire.model_type == "gbdt";
+        let inv_temperature = 1.0 / wire.temperature.max(1e-4);
 
-    fn predict_gbdt(&self, features: &[f64]) -> EnsemblePrediction {
-        let n_feat = features.len();
-        let mut logits = self.init_scores;
-        let mut feature_weights = vec![0.0_f64; n_feat];
+        let mut rf_nodes = Vec::new();
+        let mut rf_leaves = Vec::new();
+        let mut rf_roots = Vec::with_capacity(wire.trees.len());
 
-        if self.gbdt_trees.is_empty() {
-            return EnsemblePrediction {
-                probs: [1.0, 0.0, 0.0, 0.0, 0.0],
-                raw_logits: logits,
-                feature_weights,
-            };
-        }
-
-        let mut visited: Vec<usize> = Vec::with_capacity(16);
-        for tree in &self.gbdt_trees {
-            if tree.cls >= 5 {
-                continue;
-            }
-            let mut idx = 0usize;
-            let mut depth = 0usize;
-            visited.clear();
-
-            while let Some(node) = tree.nodes.get(idx) {
-                match node {
-                    GbdtNode::Leaf { v } => {
-                        logits[tree.cls] += *v;
-                        let mag = v.abs();
-                        if mag > 1e-9 && !visited.is_empty() {
-                            let cls_w = if tree.cls == 0 { 0.5 } else { 1.0 };
-                            let step = (mag * cls_w) / (visited.len() as f64);
-                            for &f_idx in &visited {
-                                if f_idx < n_feat {
-                                    feature_weights[f_idx] += step;
-                                }
-                            }
+        if !is_gbdt {
+            let total_nodes: usize = wire.trees.iter().map(|t| t.nodes.len()).sum();
+            rf_nodes.reserve(total_nodes);
+            for tree in wire.trees {
+                if tree.nodes.is_empty() {
+                    continue;
+                }
+                let base = rf_nodes.len() as u32;
+                rf_roots.push(base);
+                for node in tree.nodes {
+                    match node {
+                        RfNodeWire::Leaf { leaf } => {
+                            let leaf_idx = rf_leaves.len() as u32;
+                            rf_leaves.push(leaf);
+                            rf_nodes.push(PackedRfNode {
+                                thr: 0.0,
+                                left: 0,
+                                right_or_leaf: leaf_idx,
+                                feature: LEAF_SENTINEL,
+                                _pad: 0,
+                            });
                         }
-                        break;
-                    }
-                    GbdtNode::Split { f, thr, l, r, dl } => {
-                        if *f < n_feat {
-                            visited.push(*f);
-                        }
-                        let val = features.get(*f).copied().unwrap_or(f64::NAN);
-                        idx = if !val.is_finite() {
-                            if *dl { *l } else { *r }
-                        } else if val <= *thr {
-                            *l
-                        } else {
-                            *r
-                        };
-                        depth += 1;
-                        if depth > 64 {
-                            break;
+                        RfNodeWire::Split { f, thr, l, r } => {
+                            rf_nodes.push(PackedRfNode {
+                                thr: thr as f32,
+                                left: base + l as u32,
+                                right_or_leaf: base + r as u32,
+                                feature: f as u16,
+                                _pad: 0,
+                            });
                         }
                     }
                 }
             }
         }
 
-        let temp = self.temperature.max(1e-4);
-        let scaled = [
-            logits[0] / temp,
-            logits[1] / temp,
-            logits[2] / temp,
-            logits[3] / temp,
-            logits[4] / temp,
-        ];
-        let probs = softmax5(&scaled);
+        let mut gbdt_nodes = Vec::new();
+        let mut gbdt_roots = Vec::with_capacity(wire.gbdt_trees.len());
 
-        EnsemblePrediction {
-            probs,
-            raw_logits: logits,
-            feature_weights,
+        if is_gbdt {
+            let total_nodes: usize = wire.gbdt_trees.iter().map(|t| t.nodes.len()).sum();
+            gbdt_nodes.reserve(total_nodes);
+            for tree in wire.gbdt_trees {
+                if tree.cls >= 5 || tree.nodes.is_empty() {
+                    continue;
+                }
+                let base = gbdt_nodes.len() as u32;
+                gbdt_roots.push(GbdtTreeRoot {
+                    root: base,
+                    cls: tree.cls as u8,
+                });
+                for node in tree.nodes {
+                    match node {
+                        GbdtNodeWire::Leaf { v } => {
+                            gbdt_nodes.push(PackedGbdtNode {
+                                val_or_thr: v,
+                                left: 0,
+                                right: 0,
+                                feature: LEAF_SENTINEL,
+                                default_left: 0,
+                                _pad: 0,
+                            });
+                        }
+                        GbdtNodeWire::Split { f, thr, l, r, dl } => {
+                            gbdt_nodes.push(PackedGbdtNode {
+                                val_or_thr: thr,
+                                left: base + l as u32,
+                                right: base + r as u32,
+                                feature: f as u16,
+                                default_left: u8::from(dl),
+                                _pad: 0,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        Self {
+            head: wire.head,
+            is_gbdt,
+            init_scores: wire.init_scores,
+            inv_temperature,
+            rf_nodes,
+            rf_leaves,
+            rf_roots,
+            gbdt_nodes,
+            gbdt_roots,
         }
     }
 
-    fn predict_rf(&self, features: &[f64]) -> EnsemblePrediction {
-        let n_feat = features.len();
-        let mut probs = [0.0_f64; 5];
-        let mut feature_weights = vec![0.0_f64; n_feat];
+    #[inline]
+    pub fn predict_v4(&self, features: &[f64; V4_FEATURE_COUNT]) -> EnsemblePrediction {
+        if self.is_gbdt {
+            self.predict_gbdt(features)
+        } else {
+            self.predict_rf(features)
+        }
+    }
 
-        if self.trees.is_empty() {
-            probs[0] = 1.0;
+    fn predict_gbdt(&self, features: &[f64; V4_FEATURE_COUNT]) -> EnsemblePrediction {
+        let mut logits = self.init_scores;
+        let mut feature_weights = [0.0_f64; V4_FEATURE_COUNT];
+
+        if self.gbdt_roots.is_empty() {
             return EnsemblePrediction {
-                probs,
-                raw_logits: [0.0; 5],
+                probs: [1.0, 0.0, 0.0, 0.0, 0.0],
                 feature_weights,
             };
         }
 
-        let inv_n = 1.0 / (self.trees.len() as f64);
-        let mut visited: Vec<usize> = Vec::with_capacity(16);
+        let nodes = self.gbdt_nodes.as_slice();
+        let mut visited = [0u16; 64];
 
-        for tree in &self.trees {
-            let mut idx = 0usize;
+        for tr in &self.gbdt_roots {
+            let cls = tr.cls as usize;
+            let mut idx = tr.root as usize;
             let mut depth = 0usize;
-            visited.clear();
 
-            while let Some(node) = tree.nodes.get(idx) {
-                match node {
-                    RfNode::Leaf { leaf } => {
+            while let Some(&node) = nodes.get(idx) {
+                if node.feature == LEAF_SENTINEL {
+                    let v = node.val_or_thr;
+                    logits[cls] += v;
+                    let mag = v.abs();
+                    if mag > 1e-9 && depth > 0 {
+                        let cls_w = if cls == 0 { 0.5 } else { 1.0 };
+                        let step = (mag * cls_w) / (depth as f64);
+                        for &f_idx in &visited[..depth] {
+                            let fi = f_idx as usize;
+                            if fi < V4_FEATURE_COUNT {
+                                feature_weights[fi] += step;
+                            }
+                        }
+                    }
+                    break;
+                }
+                let f = node.feature as usize;
+                if depth < visited.len() {
+                    visited[depth] = node.feature;
+                }
+                let val = features.get(f).copied().unwrap_or(f64::NAN);
+                idx = if !val.is_finite() {
+                    if node.default_left != 0 {
+                        node.left as usize
+                    } else {
+                        node.right as usize
+                    }
+                } else if val <= node.val_or_thr {
+                    node.left as usize
+                } else {
+                    node.right as usize
+                };
+                depth += 1;
+                if depth >= 64 {
+                    break;
+                }
+            }
+        }
+
+        let inv_t = self.inv_temperature;
+        let scaled = [
+            logits[0] * inv_t,
+            logits[1] * inv_t,
+            logits[2] * inv_t,
+            logits[3] * inv_t,
+            logits[4] * inv_t,
+        ];
+        EnsemblePrediction {
+            probs: softmax5(&scaled),
+            feature_weights,
+        }
+    }
+
+    fn predict_rf(&self, features: &[f64; V4_FEATURE_COUNT]) -> EnsemblePrediction {
+        let mut probs = [0.0_f64; 5];
+        let mut feature_weights = [0.0_f64; V4_FEATURE_COUNT];
+
+        if self.rf_roots.is_empty() {
+            probs[0] = 1.0;
+            return EnsemblePrediction {
+                probs,
+                feature_weights,
+            };
+        }
+
+        // Pre-sanitize & cast to f32 once (matches sklearn float32 split comparison bit-for-bit)
+        let mut f32_feats = [0.0_f32; V4_FEATURE_COUNT];
+        for (dst, &v) in f32_feats.iter_mut().zip(features.iter()) {
+            *dst = if v.is_finite() { v as f32 } else { 0.0_f32 };
+        }
+
+        let inv_n = 1.0 / (self.rf_roots.len() as f64);
+        let nodes = self.rf_nodes.as_slice();
+        let leaves = self.rf_leaves.as_slice();
+        let mut visited = [0u16; 64];
+
+        for &root in &self.rf_roots {
+            let mut idx = root as usize;
+            let mut depth = 0usize;
+
+            while let Some(&node) = nodes.get(idx) {
+                if node.feature == LEAF_SENTINEL {
+                    if let Some(leaf) = leaves.get(node.right_or_leaf as usize) {
                         let abuse_mass = 1.0 - leaf[0];
                         for (p, l) in probs.iter_mut().zip(leaf.iter()) {
                             *p += l * inv_n;
                         }
-                        let w_step = (abuse_mass.max(0.1)) * inv_n / (visited.len().max(1) as f64);
-                        for &f_idx in &visited {
-                            if f_idx < n_feat {
-                                feature_weights[f_idx] += w_step;
+                        if depth > 0 {
+                            let w_step = (abuse_mass.max(0.1)) * inv_n / (depth as f64);
+                            for &f_idx in &visited[..depth] {
+                                let fi = f_idx as usize;
+                                if fi < V4_FEATURE_COUNT {
+                                    feature_weights[fi] += w_step;
+                                }
                             }
                         }
-                        break;
                     }
-                    RfNode::Split { f, thr, l, r } => {
-                        if *f < n_feat {
-                            visited.push(*f);
-                        }
-                        let raw_val = features.get(*f).copied().unwrap_or(0.0);
-                        let val = if raw_val.is_finite() { raw_val } else { 0.0 };
-                        // Match scikit-learn's internal float32 split comparison bit-for-bit
-                        idx = if (val as f32) <= (*thr as f32) {
-                            *l
-                        } else {
-                            *r
-                        };
-                        depth += 1;
-                        if depth > 64 {
-                            break;
-                        }
-                    }
+                    break;
+                }
+                let f = node.feature as usize;
+                if depth < visited.len() {
+                    visited[depth] = node.feature;
+                }
+                let val = f32_feats.get(f).copied().unwrap_or(0.0_f32);
+                idx = if val <= node.thr {
+                    node.left as usize
+                } else {
+                    node.right_or_leaf as usize
+                };
+                depth += 1;
+                if depth >= 64 {
+                    break;
                 }
             }
         }
@@ -253,14 +398,9 @@ impl TreeEnsemble {
         } else {
             probs[0] = 1.0;
         }
-        let mut raw_logits = [0.0_f64; 5];
-        for (o, &p) in raw_logits.iter_mut().zip(probs.iter()) {
-            *o = p.max(1e-7).ln();
-        }
 
         EnsemblePrediction {
             probs,
-            raw_logits,
             feature_weights,
         }
     }
@@ -288,65 +428,62 @@ pub fn softmax5(logits: &[f64; 5]) -> [f64; 5] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shade_common::FEATURE_COUNT;
 
     #[test]
-    fn evaluates_legacy_rf_ensemble() {
+    fn evaluates_packed_rf_ensemble() {
         let json = r#"{
             "head": "network",
             "model_type": "rf",
-            "feature_indices": [21],
             "trees": [
                 {"nodes": [
-                    {"f": 21, "thr": 3.0, "l": 1, "r": 2},
+                    {"f": 20, "thr": 3.0, "l": 1, "r": 2},
                     {"leaf": [0.95, 0.01, 0.02, 0.01, 0.01]},
                     {"leaf": [0.02, 0.02, 0.92, 0.02, 0.02]}
                 ]}
             ]
         }"#;
-        let ens: TreeEnsemble = serde_json::from_str(json).unwrap();
-        let mut benign = [0.0; FEATURE_COUNT];
-        benign[21] = 0.5;
-        let p_b = ens.predict(&benign);
+        let ens = TreeEnsemble::from_json_str(json).unwrap();
+        let mut benign = [0.0; V4_FEATURE_COUNT];
+        benign[20] = 0.5;
+        let p_b = ens.predict_v4(&benign);
         assert!(p_b.probs[0] > 0.9);
 
-        let mut scan = [0.0; FEATURE_COUNT];
-        scan[21] = 15.0;
-        let p_s = ens.predict(&scan);
+        let mut scan = [0.0; V4_FEATURE_COUNT];
+        scan[20] = 15.0;
+        let p_s = ens.predict_v4(&scan);
         assert!(p_s.probs[2] > 0.9);
-        assert!(p_s.feature_weights[21] > 0.5);
+        assert!(p_s.feature_weights[20] > 0.5);
     }
 
     #[test]
-    fn evaluates_lightgbm_gbdt_ensemble() {
+    fn evaluates_packed_lightgbm_gbdt_ensemble() {
         let json = r#"{
             "head": "network",
             "model_type": "gbdt",
-            "feature_indices": [21],
             "init_scores": [0.0, 0.0, 0.0, 0.0, 0.0],
             "temperature": 1.0,
             "gbdt_trees": [
                 {"cls": 0, "nodes": [
-                    {"f": 21, "thr": 3.0, "l": 1, "r": 2, "dl": true},
+                    {"f": 20, "thr": 3.0, "l": 1, "r": 2, "dl": true},
                     {"v": 2.5},
                     {"v": -2.5}
                 ]},
                 {"cls": 2, "nodes": [
-                    {"f": 21, "thr": 3.0, "l": 1, "r": 2, "dl": true},
+                    {"f": 20, "thr": 3.0, "l": 1, "r": 2, "dl": true},
                     {"v": -2.0},
                     {"v": 3.5}
                 ]}
             ]
         }"#;
-        let ens: TreeEnsemble = serde_json::from_str(json).unwrap();
-        let mut scan = [0.0; FEATURE_COUNT];
-        scan[21] = 12.0;
-        let p = ens.predict(&scan);
+        let ens = TreeEnsemble::from_json_str(json).unwrap();
+        let mut scan = [0.0; V4_FEATURE_COUNT];
+        scan[20] = 12.0;
+        let p = ens.predict_v4(&scan);
         assert!(
             p.probs[2] > 0.90,
             "expected scanner > 0.90, got {:?}",
             p.probs
         );
-        assert!(p.feature_weights[21] > 0.0);
+        assert!(p.feature_weights[20] > 0.0);
     }
 }

@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -177,7 +176,6 @@ pub struct TrackedVm {
     pub shadow_case_id: Option<String>,
     pub vmm_pid: u32,
     pub vcpu_count: u32,
-    pub cgroup_path: PathBuf,
     pub tap_ifname: String,
     pub tap_ifindex: u32,
     pub guest_ip: Option<IpAddr>,

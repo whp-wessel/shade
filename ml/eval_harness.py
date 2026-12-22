@@ -713,17 +713,3 @@ def evaluate_hardened_stress_suite(predict_prod_fn) -> tuple[int, int, list[dict
         )
     return passed, len(suite), details
 
-
-# Backwards-compatibility aliases for archived Pass-1 scripts
-build_messy_stress_suite = build_hardened_stress_suite
-
-
-def measure_flip_stability(X_raw, predict_fn, noise_levels=(0.02, 0.05), n_trials=3, seed=42):
-    rng = np.random.default_rng(seed)
-    base_pred = np.argmax(predict_fn(X_raw), axis=1)
-    out = {}
-    for eps in noise_levels:
-        flips = [float(np.mean(np.argmax(predict_fn(perturb_telemetry(X_raw, eps, rng)), axis=1) != base_pred)) for _ in range(n_trials)]
-        out[f"flip_rate_{int(eps*100)}pct"] = round(float(np.mean(flips)), 5)
-    return out
-

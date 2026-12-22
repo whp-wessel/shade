@@ -3,10 +3,10 @@ use serde::{Deserialize, Serialize};
 /// Total number of core behavioral features per 10-second telemetry window.
 pub const FEATURE_COUNT: usize = 28;
 
-/// Clean Pass-2 `v4b` non-redundant behavioral feature vector length (9 Host No-PMU + 4 Host PMU + 18 Net).
+/// Canonical `v4c_31` non-redundant behavioral feature vector length (9 Host No-PMU + 4 Host PMU + 18 Net).
 pub const V4_FEATURE_COUNT: usize = 31;
 
-/// Ordered `v4b` engineered feature names (exact 1:1 parity with `ml/train.py` & `ml/run_pass2.py`).
+/// Ordered `v4c_31` engineered feature names (exact 1:1 parity with `ml/pipeline.py`).
 pub const V4_FEATURE_NAMES: [&str; V4_FEATURE_COUNT] = [
     // Host No-PMU (0..9)
     "cpu_util_mean_10s",      // 0
@@ -44,14 +44,14 @@ pub const V4_FEATURE_NAMES: [&str; V4_FEATURE_COUNT] = [
     "beacon_active_score",          // 30
 ];
 
-/// Primary raw feature index (0..28) corresponding to each `v4b` feature (for UI explainability).
+/// Primary raw feature index (0..28) corresponding to each `v4c_31` feature (for UI explainability).
 pub const V4_TO_RAW_INDEX: [usize; V4_FEATURE_COUNT] = [
     0, 2, 3, 1, 0, 4, 5, 6, 7, // Host No-PMU
     8, 9, 10, 9, // Host PMU
     15, 16, 17, 18, 19, 20, 20, 21, 22, 23, 24, 25, 26, 27, 17, 17, 21, 25, // Network
 ];
 
-/// Indices inside `v4b` that are strictly No-PMU-safe (27 features used by `IsolationForest`).
+/// Indices inside `v4c_31` that are strictly No-PMU-safe (27 features used by `IsolationForest`).
 pub const V4_ISO_NOPMU_INDICES: [usize; 27] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
     30,
@@ -91,15 +91,8 @@ pub const FEATURE_NAMES: [&str; FEATURE_COUNT] = [
     "net_long_lived_low_bw_flows", // 27
 ];
 
-/// Feature indices fed to the Network Head (`model_net.json`).
+/// Feature indices belonging to the Network Head (used for UI attribution labeling).
 pub const NET_FEATURE_INDICES: [usize; 13] = [15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27];
-
-/// Feature indices fed to the Host-Physics Head with PMU (`model_host_pmu.json`).
-pub const HOST_PMU_FEATURE_INDICES: [usize; 15] =
-    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
-
-/// Feature indices fed to the Host-Physics Head without PMU (`model_host_nopmu.json`).
-pub const HOST_NOPMU_FEATURE_INDICES: [usize; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 14];
 
 /// Complete 28-feature behavioral snapshot computed over a 10s (5s hop) window.
 /// Strictly derived from host-side L3/L4 headers, KVM tracepoints, /proc stats, and optional PMU.
@@ -207,36 +200,10 @@ impl FeatureVector {
         }
     }
 
-    pub fn net_features(&self) -> [f64; 13] {
-        let arr = self.to_array();
-        let mut out = [0.0; 13];
-        for (dst, &idx) in out.iter_mut().zip(NET_FEATURE_INDICES.iter()) {
-            *dst = arr[idx];
-        }
-        out
-    }
-
-    pub fn host_pmu_features(&self) -> [f64; 15] {
-        let arr = self.to_array();
-        let mut out = [0.0; 15];
-        for (dst, &idx) in out.iter_mut().zip(HOST_PMU_FEATURE_INDICES.iter()) {
-            *dst = arr[idx];
-        }
-        out
-    }
-
-    pub fn host_nopmu_features(&self) -> [f64; 12] {
-        let arr = self.to_array();
-        let mut out = [0.0; 12];
-        for (dst, &idx) in out.iter_mut().zip(HOST_NOPMU_FEATURE_INDICES.iter()) {
-            *dst = arr[idx];
-        }
-        out
-    }
-
-    /// Compute the clean, zero-redundancy 31-feature `v4b` vector with exact Python parity.
-    /// Zeroes PMU slots (`9..13`) when `pmu_available == false`.
-    pub fn to_v4_array(&self, pmu_available: bool) -> [f64; V4_FEATURE_COUNT] {
+    /// Compute the canonical `v4c_31` feature vector with exact Python parity (`ml/pipeline.py`).
+    /// Zeroes PMU slots (`9..13`) when `pmu_available == false`, and gates `net_iat_cv_60s` /
+    /// `beacon_active_score` strictly on active outbound traffic so silent windows never false-fire.
+    pub fn to_v4c_array(&self, pmu_available: bool) -> [f64; V4_FEATURE_COUNT] {
         let x = self.to_array();
         let cpu10 = x[0].clamp(0.0, 2.0);
         let cpu_sd = x[1].max(0.0);
@@ -266,7 +233,7 @@ impl FeatureVector {
         let rst = x[22].clamp(0.0, 1.0);
         let pkt_m = x[23].clamp(0.0, 1500.0);
         let pkt_sd = x[24].max(0.0);
-        let iat_cv = x[25].clamp(0.0, 5.0);
+        let raw_iat_cv = x[25].clamp(0.0, 5.0);
         let dns_nx = x[26].clamp(0.0, 1.0);
         let ll_flows = x[27].max(0.0);
 
@@ -274,6 +241,16 @@ impl FeatureVector {
         let log_in = in_bps.ln_1p();
         let log_eg_in = eg_in.ln_1p();
         let log_syn = syn_ack.ln_1p();
+
+        let active_outbound = (eg_bps >= 15.0 && pps >= 0.15) || syn_ack > 0.0;
+        let (iat_cv, beacon_active) = if active_outbound {
+            (
+                raw_iat_cv,
+                (1.0 - raw_iat_cv.min(1.0)).max(0.0) * log_eg_in.min(2.0),
+            )
+        } else {
+            (1.0, 0.0)
+        };
 
         [
             // Host No-PMU (0..9)
@@ -309,25 +286,8 @@ impl FeatureVector {
             (eg_bps / 50.0).ln_1p() - (in_bps / 50.0).ln_1p(),
             log_eg_in * (pkt_m / 1500.0).clamp(0.0, 1.0) * (log_eg / 10.0).clamp(0.0, 1.0),
             log_syn * (u_ips + u_ports).ln_1p(),
-            (1.0 - iat_cv.min(1.0)).max(0.0) * log_eg_in.min(2.0),
+            beacon_active,
         ]
-    }
-
-    /// Clean `v4c` 31-feature vector: identical to `v4b` except feature 30 (`beacon_active_score`)
-    /// is gated strictly on active outbound traffic (`eg_bps >= 15.0 && pps >= 0.15`), and
-    /// `net_iat_cv_60s` defaults to `1.0` during completely silent 10s windows (`eg_bps < 10.0 && syn_ack == 0.0`)
-    /// so retained 90s IAT history never triggers false positives on quiet `benign-idle` gaps.
-    pub fn to_v4c_array(&self, pmu_available: bool) -> [f64; V4_FEATURE_COUNT] {
-        let mut out = self.to_v4_array(pmu_available);
-        let eg_bps = sanitize(self.net_egress_bps).max(0.0);
-        let pps = sanitize(self.net_pps_egress).max(0.0);
-        let syn_ack = sanitize(self.net_syn_ack_ratio).max(0.0);
-        let active_outbound = (eg_bps >= 15.0 && pps >= 0.15) || syn_ack > 0.0;
-        if !active_outbound {
-            out[24] = 1.0; // net_iat_cv_60s: silent window has no active beacon pulse
-            out[30] = 0.0; // beacon_active_score
-        }
-        out
     }
 }
 
@@ -348,9 +308,8 @@ mod tests {
         }
         let fv = FeatureVector::from_array(&arr);
         assert_eq!(fv.to_array(), arr);
-        assert_eq!(fv.net_features().len(), 13);
-        assert_eq!(fv.host_pmu_features().len(), 15);
-        assert_eq!(fv.host_nopmu_features().len(), 12);
+        let v4 = fv.to_v4c_array(false);
+        assert_eq!(&v4[9..13], &[0.0; 4], "PMU slots must be zeroed in No-PMU");
     }
 
     #[test]

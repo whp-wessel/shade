@@ -1,6 +1,8 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use shade_common::{FEATURE_COUNT, FEATURE_NAMES};
+
+const MAX_TRACKED_POINTS: usize = 256;
 
 #[derive(Debug, Clone)]
 struct WelfordStats {
@@ -63,10 +65,26 @@ impl SiblingNormalizer {
     pub fn observe_green(&mut self, source_point_id: Option<&str>, x: &[f64; FEATURE_COUNT]) {
         self.global_green.update(x);
         if let Some(pid) = source_point_id {
+            if !self.per_point.contains_key(pid)
+                && self.per_point.len() >= MAX_TRACKED_POINTS
+                && let Some(evict) = self
+                    .per_point
+                    .iter()
+                    .min_by_key(|(_, st)| st.count)
+                    .map(|(k, _)| k.clone())
+            {
+                self.per_point.remove(&evict);
+            }
             self.per_point
                 .entry(pid.to_string())
                 .or_insert_with(WelfordStats::new)
                 .update(x);
+        }
+    }
+
+    pub fn prune_points(&mut self, live_points: &HashSet<String>) {
+        if self.per_point.len() > 32 {
+            self.per_point.retain(|k, _| live_points.contains(k));
         }
     }
 

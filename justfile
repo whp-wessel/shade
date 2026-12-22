@@ -10,7 +10,7 @@ build-ebpf:
     bpftool btf dump file /sys/kernel/btf/vmlinux format c > crates/shade-ebpf/target/vmlinux.h
     arch_flag="-D__TARGET_ARCH_x86"; \
     if [ "$(uname -m)" = "aarch64" ] || [ "$(uname -m)" = "arm64" ]; then arch_flag="-D__TARGET_ARCH_arm64"; fi; \
-    clang -O2 -g -target bpf ${arch_flag} -I crates/shade-ebpf/target \
+    clang -O2 -g -target bpf ${arch_flag} -isystem crates/shade-ebpf/target \
         -c crates/shade-ebpf/src/shade_ebpf.c -o crates/shade-ebpf/target/shade_ebpf.o
 
 # Build React + Tailwind operator UI
@@ -26,7 +26,7 @@ check:
 
 # Static privacy & secret hygiene audit
 privacy-audit:
-    ! grep -rnE "MachineHandle::exec|MachineHandle::fs|/proc/.*/mem|process_vm_readv" crates/shade-agent crates/shade-ebpf
+    ! grep -rnE "MachineHandle::exec|MachineHandle::fs|/proc/.*/mem|process_vm_readv" crates/shade-agent crates/shade-ebpf crates/shade-core
     ! git grep -nE "VIRTAX_API_KEY=[\"']?[A-Za-z0-9_-]{8,}|vx_(live|secret)_[A-Za-z0-9]{8,}|BEGIN [A-Z ]*PRIVATE KEY"
 
 # Run live Virtax integration tests (requires VIRTAX_API and VIRTAX_API_KEY)
@@ -37,6 +37,10 @@ test-live:
 train:
     python3 ml/train.py
 
-# Run reproducible live hackathon demo
+# Provision `shade-workloads-base` disk on a Virtax cluster
+demo-provision:
+    bash demo/provision-base-disk.sh
+
+# Run reproducible live demo
 demo:
     bash demo/run-demo.sh

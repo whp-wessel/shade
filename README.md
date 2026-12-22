@@ -17,7 +17,7 @@ Operating multi-tenant microVMs (AI coding agent sandboxes, CI runners, cloud wo
 3. **Zero False-Positive Blast Radius:** Auto-killing a customer's AI sandbox because `llama.cpp`, `cargo build`, `gcc`, or `zstd` pegged the CPU is unacceptable.
 
 **`shade` resolves all three using two Virtax-native properties:**
-1. **Zero-Inspection Host Physics + Calibrated Two-Head Fusion (`~44–62 µs` pure-Rust in `shade-core`):** `shade-agent` (single static binary with embedded multi-arch x86_64/ARM64 CO-RE eBPF ELF) attaches passive TCX `Order::First` hooks ahead of Virtax's `at_the_machine` tap filter (`TCX_NEXT`, 100% fail-open, lock-free `BPF_MAP_TYPE_PERCPU_HASH` + per-VM rate-limited `FLOW_SAMPLES` & `SYN_PULSES` ringbufs immune to cross-tenant eviction/saturation), KVM exit tracepoints (`kvm:kvm_exit` with x86_64 VMX/SVM + ARM64 fallback, `kvm:kvm_mmio`, `kvm:kvm_pio`), per-vCPU hardware PMU counters (with automatic `no_pmu` fallback), and non-memory `/proc` stats. A **Heterogeneous Dual-Net** (`OvR Physics-Monotonic LightGBM` + `ExtraTrees`, trained on 3 public datasets + Virtax live captures) fuses with a **Binary Specialist Host-Physics Head** (PMU + No-PMU `ExtraTrees`), a **Dual 6-dim Calibrated Meta-Stacker**, and a **No-PMU-Safe Isolation Forest** OOD detector plus per-`Point` sibling Welford drift — packaged as compact `.json.gz` models (`1.6 MB` total).
+1. **Zero-Inspection Host Physics + Calibrated Two-Head Fusion (`~30–40 µs` zero-alloc pure-Rust in `shade-core`):** `shade-agent` (single static binary with embedded multi-arch x86_64/ARM64 CO-RE eBPF ELF) attaches passive TCX `Order::First` hooks ahead of Virtax's `at_the_machine` tap filter (`TCX_NEXT`, 100% fail-open, lock-free `BPF_MAP_TYPE_PERCPU_HASH` + per-VM rate-limited `FLOW_SAMPLES` & `SYN_PULSES` ringbufs immune to cross-tenant eviction/saturation), KVM exit tracepoints (`kvm:kvm_exit` with x86_64 VMX/SVM + ARM64 fallback, `kvm:kvm_mmio`, `kvm:kvm_pio`), per-vCPU hardware PMU counters (with automatic `no_pmu` fallback), and non-memory `/proc` stats. A **Heterogeneous Dual-Net** (`OvR Physics-Monotonic LightGBM` + `ExtraTrees`, trained on 3 public datasets + Virtax live captures) fuses with a **Binary Specialist Host-Physics Head** (PMU + No-PMU `ExtraTrees`), a **Dual 6-dim Calibrated Meta-Stacker**, and a **No-PMU-Safe Isolation Forest** OOD detector plus per-`Point` sibling Welford drift — packaged as compact `.json.gz` models (`1.6 MB` total).
 2. **Sub-Second Live-Memory Shadow-Fork + Transparent Zero-Payload Detonation:** On `AMBER`/`RED` alerts or sibling drift, `shade` never guesses and never disrupts the tenant. It captures a live Virtax `Point`, boots an ephemeral clone into fail-closed **`shade-quarantine`** (`Allow(198.18.254.1/32) + Deny(0.0.0.0/0)`), transparently intercepts DNS/TCP via shadow-only eBPF DNAT (`shade_shadow_dnat_ingress`/`egress`, RFC 768 UDP zero-checksum safe) into bounded `shade-sinkhole` (cached `SHADOW_NAT` FD, `Semaphore` connection caps, 3s TCP DNS timeout, `0 B` L7 payload / `0` QNAMEs logged, zero double-counting), runs the trained `model_host` specialist (preventing `llama.cpp` false convictions), **early-exits in `4–15s`** on confirmed attacks, destroys the clone unconditionally, and applies **surgical, class-specific, reversible multi-NIC Virtax egress containment** while retaining the forensic `Point`.
 
 ---
@@ -87,9 +87,9 @@ All 6 tenant microVMs forked from a single shared Virtax `Point`, including our 
 | `demo-sim-scanner` | Real `Nmap 7.95` `-sT -T5` | `RED net_scanner (99.7%)` | **`CONFIRMED_ABUSE`** (`6,691` handshakes across `595` unique ports) → Surgically contained | **`4s`** |
 | `demo-sim-miner` | Real `XMRig 6.22.2` RandomX | `RED cryptominer (100.0%)` | **`CONFIRMED_ABUSE`** (`model_host = 82.2%`, `CPU 99.4%`, `HLT 0.00%`) → Surgically contained | **`15s`** |
 
-| Operational Metric | Target | Measured on `fleet-cairn` |
+| Operational Metric | Target | Measured (AMD Ryzen 7 7700, Linux 7.3.4) |
 |---|---|---|
-| Pure-Rust Inference Latency (`shade-core`, 50 mixed non-zero vectors) | `< 1 ms` | **`~44–62 µs / window`** (Python↔Rust parity `max_diff = 1.15e-7`) |
+| Pure-Rust Inference Latency (`shade-core`, 50 mixed non-zero vectors) | `< 1 ms` | **`~30–40 µs / window`** (zero-alloc packed flat trees, Python↔Rust parity `max_diff = 1.15e-7`) |
 | Shadow-Fork Boot Latency (`shade-quarantine`) | `< 1.0s` | **`82 – 189 ms`** (combined capture+boot `184 – 482 ms` unloaded) |
 | `shade-agent` RSS / CPU (`PERCPU_HASH` + embedded eBPF) | `< 150 MB` / `< 2%` | **`18.4 MB RSS` / `0.21%` host CPU** |
 | `shade-sinkhole` RSS / CPU (bounded transparent DNS + tarpit) | lightweight | **`22.9 MB RSS` / `0.01%` host CPU** (0 `BPF_OBJ_GET`/sec steady state) |
@@ -146,11 +146,11 @@ Captured **strictly after** freezing `v4c_31` `.json.gz` (SHA-256 `06e73637c9529
 ```bash
 sudo VIRTAX_API="10.255.255.251" VIRTAX_API_KEY="<your-key>" bash deploy/install.sh
 ```
-The installer auto-generates strong `SHADE_API_KEY` and `SHADE_INGEST_KEY` in `/etc/shade/shade.env` (`chmod 600`), defaults `shade-controller` to `127.0.0.1:8080`, and starts `shade-sinkhole` (`198.18.254.1:5353/19443`), `shade-controller`, and `shade-agent`.
+The installer auto-generates strong `SHADE_API_KEY` and `SHADE_INGEST_KEY` in `/etc/shade/shade.env` (`chmod 600`), defaults `shade-controller` to `127.0.0.1:8080` (override via `SHADE_LISTEN`), starts `shade-controller`, `shade-sinkhole` (`198.18.254.1:5353/19443`), and `shade-agent`, and runs `shade-ctl verify` automatically. Remove cleanly anytime with `sudo bash deploy/uninstall.sh`.
 
 ### 2. Operator CLI (`shade-ctl`)
 ```bash
-export SHADE_API_KEY="<key-from-/etc/shade/shade.env>"
+set -a && source /etc/shade/shade.env && set +a   # Exports SHADE_URL and SHADE_API_KEY
 shade-ctl verify                           # Live 7-check self-audit (privacy, 50-vec latency, worker heartbeat, isolation, auth, BTF, PMU)
 shade-ctl status                           # Cluster health + live 0 B Privacy Proof
 shade-ctl machines                         # Live Risk Matrix (Two-Head scores, tiers & surgical egress state)
@@ -164,18 +164,19 @@ shade-ctl export > incident-bundle.json    # Privacy-clean metadata bundle
 
 ### 3. Reproducible Live Demo (6 MicroVMs incl. Prompt-Injected AI Agent)
 ```bash
-bash demo/run-demo.sh          # Boots 6 VMs from one shared Virtax Point (3 benign incl. llama.cpp + 3 abuse incl. pwned AI agent)
+just build-ebpf && cargo build --workspace --release
+bash demo/run-demo.sh          # Auto-provisions `shade-workloads-base` if missing, then boots 6 VMs from one shared Point
 source /tmp/shade-demo/demo.env
 ./target/release/shade-ctl verify
 bash demo/run-demo.sh --cleanup
 ```
-The demo labels each VM with `shade.point=<point id>`, because Virtax does not report which `Point` a running VM was forked from. Set the same label on your own VMs to have `shade` compare siblings of one `Point`. Without it, `shade` compares against the whole fleet.
+You can also pre-build the demo workload disk explicitly via `bash demo/provision-base-disk.sh`. The demo labels each VM with `shade.point=<point id>`, because Virtax does not report which `Point` a running VM was forked from. Set the same label on your own VMs to have `shade` compare siblings of one `Point`. Without it, `shade` compares against the whole fleet.
 
-### 4. Build & Test From a Fresh Clone (No Virtax Cluster Needed)
+### 4. Build & Test From a Fresh Clone (Linux or macOS, No Virtax Cluster Needed)
 ```bash
 cargo build --workspace --release          # The built operator UI (ui/dist) is included; `just build-ui` rebuilds it
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo test --workspace --release
 ```
 
 ---

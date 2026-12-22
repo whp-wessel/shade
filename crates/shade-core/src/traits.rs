@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use shade_common::{
     AuditEntry, EgressPolicy, EgressRuleSpec, FeatureIngestBatch, LABEL_SHADE_CASE,
     LABEL_SHADE_PARENT, LABEL_SHADE_ROLE, LABEL_SHADE_ROLE_SHADOW, Result, ShadeError, ShadowCase,
-    SinkholeEvent, ThreatClass, VmFeatureWindow,
+    SinkholeEvent,
 };
 
 /// Default quarantine network name and CIDR block (lies inside Virtax's default 10.64.0.0/10 block).
@@ -105,6 +105,12 @@ pub fn verify_quarantine_egress_policy(
             let mut has_catchall_deny = false;
             for rule in rules {
                 if rule.allow {
+                    if has_catchall_deny {
+                        return Err(ShadeError::QuarantineSafety(format!(
+                            "allow rule to '{}' appears after catch-all deny 0.0.0.0/0",
+                            rule.to_cidr
+                        )));
+                    }
                     let Some(expected) = allowed_sinkhole_cidr else {
                         return Err(ShadeError::QuarantineSafety(format!(
                             "allow rule to '{}' present when no sinkhole CIDR is configured",
@@ -117,9 +123,9 @@ pub fn verify_quarantine_egress_policy(
                             rule.to_cidr, expected
                         )));
                     }
-                    if is_broad_cidr(&rule.to_cidr) {
+                    if !is_single_host_ipv4_cidr(&rule.to_cidr) {
                         return Err(ShadeError::QuarantineSafety(format!(
-                            "sinkhole allow CIDR '{}' is too broad",
+                            "sinkhole allow CIDR '{}' must be a valid single-host IPv4 /32",
                             rule.to_cidr
                         )));
                     }
@@ -141,11 +147,17 @@ pub fn verify_quarantine_egress_policy(
     }
 }
 
-fn is_broad_cidr(cidr: &str) -> bool {
-    match cidr.split_once('/') {
-        Some((_, prefix)) => prefix.parse::<u8>().map(|p| p < 24).unwrap_or(true),
-        None => true,
-    }
+fn is_single_host_ipv4_cidr(cidr: &str) -> bool {
+    let Some((ip_str, prefix_str)) = cidr.split_once('/') else {
+        return false;
+    };
+    let Ok(ip) = ip_str.parse::<std::net::Ipv4Addr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix_str.parse::<u8>() else {
+        return false;
+    };
+    prefix == 32 && !ip.is_unspecified() && !ip.is_broadcast()
 }
 
 /// Helper to build a verified quarantine egress policy allowing only `sinkhole_ip/32` (or deny-all).
@@ -213,7 +225,6 @@ pub trait CaseStore: Send + Sync {
     async fn get_case(&self, case_id: &str) -> Result<Option<ShadowCase>>;
     async fn insert_audit(&self, entry: AuditEntry) -> Result<()>;
     async fn insert_sinkhole_events_batch(&self, events: Vec<SinkholeEvent>) -> Result<()>;
-    fn record_window_hook(&self, _win: &VmFeatureWindow, _pred: ThreatClass) {}
 }
 
 #[cfg(test)]
@@ -238,5 +249,30 @@ mod tests {
         let valid = build_quarantine_egress(Some("10.70.254.1/32"));
         assert!(verify_quarantine_egress_policy(&valid, Some("10.70.254.1/32")).is_ok());
         assert!(verify_quarantine_egress_policy(&valid, Some("10.70.254.2/32")).is_err());
+
+        // Reject broad /24, unspecified 0.0.0.0/32, IPv6, and deny-before-allow ordering
+        let broad = build_quarantine_egress(Some("198.18.254.0/24"));
+        assert!(verify_quarantine_egress_policy(&broad, Some("198.18.254.0/24")).is_err());
+        let unspec = build_quarantine_egress(Some("0.0.0.0/32"));
+        assert!(verify_quarantine_egress_policy(&unspec, Some("0.0.0.0/32")).is_err());
+        let v6 = build_quarantine_egress(Some("::/0"));
+        assert!(verify_quarantine_egress_policy(&v6, Some("::/0")).is_err());
+        let wrong_order = EgressPolicy::Rules {
+            rules: vec![
+                EgressRuleSpec {
+                    allow: false,
+                    to_cidr: "0.0.0.0/0".into(),
+                    protocol: None,
+                    ports: vec![],
+                },
+                EgressRuleSpec {
+                    allow: true,
+                    to_cidr: "198.18.254.1/32".into(),
+                    protocol: None,
+                    ports: vec![],
+                },
+            ],
+        };
+        assert!(verify_quarantine_egress_policy(&wrong_order, Some("198.18.254.1/32")).is_err());
     }
 }

@@ -174,9 +174,11 @@ impl VirtaxClient for MockVirtaxClient {
         );
         labels.insert(LABEL_SHADE_CASE.to_string(), req.case_id.clone());
 
+        let case_suffix = req.case_id.strip_prefix("case_").unwrap_or(&req.case_id);
+        let short_id = &case_suffix[..12.min(case_suffix.len())];
         let info = MachineInfo {
             id: shadow_machine_id.clone(),
-            name: format!("shade-shadow-{}", &req.case_id[..8.min(req.case_id.len())]),
+            name: format!("shade-shadow-{short_id}"),
             worker: "worker-0".to_string(),
             phase: "running".to_string(),
             labels,

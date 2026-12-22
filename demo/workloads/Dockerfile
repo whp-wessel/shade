@@ -3,7 +3,7 @@ FROM debian:trixie-slim
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
     ca-certificates curl gcc g++ make libc6-dev \
-    nmap zstd gzip ffmpeg python3 netcat-openbsd dnsutils iproute2 iputils-ping \
+    nmap zstd gzip ffmpeg python3 sqlite3 openssl netcat-openbsd dnsutils iproute2 iputils-ping \
     && rm -rf /var/lib/apt/lists/*
 
 # Install real open-source xmrig (x86_64 static release) for authentic RandomX + Stratum harvesting;

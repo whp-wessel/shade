@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
+use std::os::unix::fs::MetadataExt;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use aya::maps::{HashMap as BpfHashMap, Map, MapData};
@@ -14,16 +15,25 @@ use virtax::Client;
 
 const VIRTAX_TAPS_PIN: &str = "/sys/fs/bpf/virtax-net/VIRTAX_TAPS";
 
+type VirtaxTapsBpfMap = BpfHashMap<MapData, u32, u32>;
+
+#[derive(Default)]
+struct CachedTapsMap {
+    map: Option<VirtaxTapsBpfMap>,
+    inode: Option<(u64, u64)>,
+}
+
 /// Authoritative host-to-Virtax VM mapper supporting Multi-NIC VMs (`eth0`, `eth1`, ...):
 ///   1. Virtax API `machines().list()` -> ALL attached NICs (`guest_ip <-> MachineId`), labels, point ancestry
-///   2. Read-only pinned BPF map `/sys/fs/bpf/virtax-net/VIRTAX_TAPS` -> `tap_ifindex <-> guest_ip`
-///      (deterministic network-byte-order IPv4 decoding — works on 10.x, 172.16.x, 192.168.x!)
+///   2. Cached read-only pinned BPF map `/sys/fs/bpf/virtax-net/VIRTAX_TAPS` -> `tap_ifindex <-> guest_ip`
+///      (deterministic network-byte-order IPv4 decoding; 0 `BPF_OBJ_GET`/sec steady state)
 ///   3. `/proc/*/comm == "virtax-vmm"` + `/proc/<pid>/fdinfo/*` (`iff:\t<tap>`) -> `tap_ifname <-> vmm_pid`
 ///
 /// HARD PRIVACY INVARIANT: Never reads guest memory, guest block devices, or in-guest exec/fs APIs.
 pub struct HostMapper {
     client: Client,
     worker_name: Option<String>,
+    taps_map: Mutex<CachedTapsMap>,
 }
 
 impl HostMapper {
@@ -32,13 +42,14 @@ impl HostMapper {
         Ok(Self {
             client,
             worker_name,
+            taps_map: Mutex::new(CachedTapsMap::default()),
         })
     }
 
     pub async fn reconcile(&self) -> anyhow::Result<HashMap<String, TrackedVm>> {
         let machines = timeout(Duration::from_secs(15), self.client.machines().list()).await??;
 
-        let ip_to_tap_idx = read_virtax_taps_map();
+        let ip_to_tap_idx = self.read_virtax_taps_map();
         let (idx_to_name, name_to_idx) = scan_net_ifaces();
         let tap_to_pid = scan_virtax_vmm_taps();
 
@@ -113,12 +124,6 @@ impl HostMapper {
                 .unwrap_or_default();
             let primary_ip = nics.iter().find_map(|n| n.guest_ip);
 
-            let cgroup_path = if vmm_pid != 0 {
-                read_proc_cgroup(vmm_pid)
-            } else {
-                PathBuf::from("/sys/fs/cgroup")
-            };
-
             let labels: BTreeMap<String, String> = m.labels;
             let is_shadow_clone = labels
                 .get(LABEL_SHADE_ROLE)
@@ -142,7 +147,6 @@ impl HostMapper {
                     shadow_case_id,
                     vmm_pid,
                     vcpu_count: m.shape.cpus.max(1),
-                    cgroup_path,
                     tap_ifname: primary_ifname,
                     tap_ifindex: primary_ifindex,
                     guest_ip: primary_ip,
@@ -153,27 +157,46 @@ impl HostMapper {
 
         Ok(out)
     }
-}
 
-/// Read-only inspection of Virtax's pinned `VIRTAX_TAPS` BPF map (`u32 ifindex -> u32 ipv4`).
-/// Verified empirically on Virtax 0.1.16 (`0a 46 fe 00` = `10.70.254.0`): stored in network byte
-/// order (`raw_ip.to_ne_bytes()`), independent of cluster CIDR prefix (`10.x`, `172.16.x`, `192.168.x`).
-fn read_virtax_taps_map() -> HashMap<Ipv4Addr, u32> {
-    let mut ip_to_idx = HashMap::new();
-    let Ok(map_data) = MapData::from_pin(VIRTAX_TAPS_PIN) else {
-        tracing::debug!(path = VIRTAX_TAPS_PIN, "VIRTAX_TAPS pin not yet available");
-        return ip_to_idx;
-    };
-    let map = Map::HashMap(map_data);
-    let Ok(bpf_map) = BpfHashMap::<_, u32, u32>::try_from(map) else {
-        tracing::warn!("failed to open VIRTAX_TAPS as HashMap<u32, u32>");
-        return ip_to_idx;
-    };
-    for (ifindex, raw_ip) in bpf_map.iter().flatten() {
-        let ip = Ipv4Addr::from(raw_ip.to_ne_bytes());
-        ip_to_idx.insert(ip, ifindex);
+    /// Cached read-only inspection of Virtax's pinned `VIRTAX_TAPS` BPF map (`u32 ifindex -> u32 ipv4`).
+    /// Reopens only on pin-file inode rotation (e.g. `virtax-worker` restart).
+    fn read_virtax_taps_map(&self) -> HashMap<Ipv4Addr, u32> {
+        let mut ip_to_idx = HashMap::new();
+        let cur_inode = fs::metadata(VIRTAX_TAPS_PIN)
+            .ok()
+            .map(|m| (m.dev(), m.ino()));
+        let Some(ino) = cur_inode else {
+            tracing::debug!(path = VIRTAX_TAPS_PIN, "VIRTAX_TAPS pin not yet available");
+            return ip_to_idx;
+        };
+
+        let mut cache = self.taps_map.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.map.is_none() || cache.inode != Some(ino) {
+            match MapData::from_pin(VIRTAX_TAPS_PIN)
+                .ok()
+                .and_then(|md| BpfHashMap::<_, u32, u32>::try_from(Map::HashMap(md)).ok())
+            {
+                Some(m) => {
+                    cache.map = Some(m);
+                    cache.inode = Some(ino);
+                }
+                None => {
+                    tracing::warn!("failed to open VIRTAX_TAPS as HashMap<u32, u32>");
+                    cache.map = None;
+                    cache.inode = None;
+                    return ip_to_idx;
+                }
+            }
+        }
+
+        if let Some(ref bpf_map) = cache.map {
+            for (ifindex, raw_ip) in bpf_map.iter().flatten() {
+                let ip = Ipv4Addr::from(raw_ip.to_ne_bytes());
+                ip_to_idx.insert(ip, ifindex);
+            }
+        }
+        ip_to_idx
     }
-    ip_to_idx
 }
 
 fn scan_net_ifaces() -> (HashMap<u32, String>, HashMap<String, u32>) {
@@ -234,17 +257,4 @@ fn scan_virtax_vmm_taps() -> HashMap<String, u32> {
         }
     }
     tap_to_pid
-}
-
-fn read_proc_cgroup(pid: u32) -> PathBuf {
-    let Ok(raw) = fs::read_to_string(format!("/proc/{pid}/cgroup")) else {
-        return PathBuf::from("/sys/fs/cgroup");
-    };
-    for line in raw.lines() {
-        if let Some(rel) = line.strip_prefix("0::") {
-            let trimmed = rel.trim().trim_start_matches('/');
-            return PathBuf::from("/sys/fs/cgroup").join(trimmed);
-        }
-    }
-    PathBuf::from("/sys/fs/cgroup")
 }

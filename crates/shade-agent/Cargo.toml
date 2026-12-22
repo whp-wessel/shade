@@ -6,10 +6,8 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-aya = "0.16"
 chrono.workspace = true
 clap.workspace = true
-libc = "0.2"
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -18,3 +16,7 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 virtax.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+aya = "0.16"
+libc = "0.2"

@@ -17,7 +17,7 @@ struct ParityCase {
 }
 
 /// Bit-for-bit numerical parity gate between Python training (`ml/train.py`) and pure-Rust
-/// production inference (`TwoHeadClassifier` + `v4b` feature pipeline + GBDT + ExtraTrees +
+/// production inference (`TwoHeadClassifier` + `v4c_31` feature pipeline + packed GBDT/ExtraTrees +
 /// Dual 6-dim Calibrated Meta-Stacker + No-PMU-Safe Isolation Forest).
 #[test]
 fn python_rust_classifier_numerical_parity() {

@@ -58,37 +58,56 @@ export function useShade() {
 
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (locked) return;
     const poll = setInterval(refresh, POLL_MS);
+    return () => clearInterval(poll);
+  }, [locked, refresh]);
+
+  const authenticated = status !== null && !locked;
+  useEffect(() => {
+    if (!authenticated) {
+      setStreaming(false);
+      return;
+    }
     const query = token ? `?token=${encodeURIComponent(token)}` : "";
     const stream = new EventSource(`/api/v1/stream${query}`);
     stream.onopen = () => setStreaming(true);
     stream.onerror = () => setStreaming(false);
     stream.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data);
+      let msg: { event?: string; data?: unknown };
+      try {
+        msg = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
       switch (msg.event) {
         case "status":
-          setStatus(msg.data);
+          setStatus(msg.data as ClusterStatus);
           break;
         case "machine_updated": {
-          const next: MachineView = msg.data;
+          const next = msg.data as MachineView;
           setMachines((prev) => [...prev.filter((x) => x.machine_id !== next.machine_id), next]);
           break;
         }
         case "case_updated": {
-          const next: ShadowCase = msg.data;
+          const next = msg.data as ShadowCase;
           setCases((prev) => [next, ...prev.filter((x) => x.case_id !== next.case_id)]);
           break;
         }
-        case "audit":
-          setAudit((prev) => [msg.data, ...prev].slice(0, 200));
+        case "audit": {
+          const next = msg.data as AuditEntry;
+          setAudit((prev) => [next, ...prev.filter((x) => x.id !== next.id)].slice(0, 200));
           break;
+        }
       }
     };
     return () => {
-      clearInterval(poll);
       stream.close();
     };
-  }, [refresh, token]);
+  }, [authenticated, token]);
 
   /** Runs one operator action. Any failure lands in `error`, so none is silent. */
   async function act<T>(label: string, path: string, init: RequestInit, read: (r: Response) => Promise<T>) {
