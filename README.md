@@ -2,7 +2,7 @@
 
 > **Agentless, privacy-preserving abuse detection for Virtax microVMs using lock-free host-side eBPF/KVM/PMU physics, pure-Rust calibrated Two-Head Fusion (`shade-core`), and sub-second live-memory Shadow-Fork detonation into a transparent zero-payload sinkhole.**
 
-Built natively for **[Virtax](https://virtax.dev)** (`virtax 0.1.16` Rust SDK, TCX eBPF networking, and instant copy-on-write `Point` memory snapshots). Ready to run standalone today or embed directly inside `boxd-sh/virtax` via [`crates/shade-core`](file:///Users/wessel/shade/crates/shade-core) and our 1-page [Upstream Integration RFC](file:///Users/wessel/shade/docs/UPSTREAM_INTEGRATION.md).
+Built natively for **[Virtax](https://virtax.dev)** (`virtax 0.1.16` Rust SDK, TCX eBPF networking, and instant copy-on-write `Point` memory snapshots). Ready to run standalone today or embed directly inside `boxd-sh/virtax` via [`crates/shade-core`](crates/shade-core) and our 1-page [Upstream Integration RFC](docs/UPSTREAM_INTEGRATION.md).
 
 ---
 
@@ -15,8 +15,8 @@ Operating multi-tenant microVMs (AI coding agent sandboxes, CI runners, cloud wo
 3. **Zero False-Positive Blast Radius:** Auto-killing a customer's AI sandbox because `llama.cpp`, `cargo build`, `gcc`, or `zstd` pegged the CPU is unacceptable.
 
 **`shade` resolves all three using two Virtax-native properties:**
-1. **Zero-Inspection Host Physics + Calibrated Two-Head Fusion (`44 µs` pure-Rust in `shade-core`):** `shade-agent` (single static binary with embedded multi-arch CO-RE eBPF ELF) attaches passive TCX `Order::First` hooks ahead of Virtax's `at_the_machine` tap filter (`TCX_NEXT`, 100% fail-open, lock-free `BPF_MAP_TYPE_PERCPU_HASH` + per-VM rate-limited `FLOW_SAMPLES` ringbuf immune to cross-tenant LRU eviction), KVM exit tracepoints (`kvm:kvm_exit`, `kvm:kvm_mmio`, `kvm:kvm_pio`), per-vCPU hardware PMU counters (with automatic `no_pmu` fallback), and non-memory `/proc` stats. A **Heterogeneous Dual-Net** (`OvR Physics-Monotonic LightGBM` + `ExtraTrees`, trained on 4 public datasets + Virtax live captures) fuses with a **Binary Specialist Host-Physics Head** (PMU + No-PMU `ExtraTrees`), a **Dual 6-dim Calibrated Meta-Stacker**, and a **No-PMU-Safe Isolation Forest** OOD detector (`0.9646` AUROC) plus per-`Point` sibling Welford drift — packaged as compact `.json.gz` models (`1.6 MB` total).
-2. **Sub-Second Live-Memory Shadow-Fork + Transparent Zero-Payload Detonation:** On `AMBER`/`RED` alerts or sibling drift, `shade` never guesses and never disrupts the tenant. It captures a live Virtax `Point`, boots an ephemeral clone into fail-closed **`shade-quarantine`** (`Allow(198.18.254.1/32) + Deny(0.0.0.0/0)`), transparently intercepts DNS/TCP via shadow-only eBPF DNAT (`shade_shadow_dnat_ingress`/`egress`) into `shade-sinkhole` (completing real 3-way TCP handshakes and trapping megabytes with `0 B` L7 payload / `0` QNAMEs logged), runs the trained `model_host` specialist (preventing `llama.cpp` false convictions), **early-exits in `4–15s`** on confirmed attacks, destroys the clone unconditionally, and applies **surgical, class-specific, reversible multi-NIC Virtax egress containment** while retaining the forensic `Point`.
+1. **Zero-Inspection Host Physics + Calibrated Two-Head Fusion (`~44–62 µs` pure-Rust in `shade-core`):** `shade-agent` (single static binary with embedded multi-arch x86_64/ARM64 CO-RE eBPF ELF) attaches passive TCX `Order::First` hooks ahead of Virtax's `at_the_machine` tap filter (`TCX_NEXT`, 100% fail-open, lock-free `BPF_MAP_TYPE_PERCPU_HASH` + per-VM rate-limited `FLOW_SAMPLES` & `SYN_PULSES` ringbufs immune to cross-tenant eviction/saturation), KVM exit tracepoints (`kvm:kvm_exit` with x86_64 VMX/SVM + ARM64 fallback, `kvm:kvm_mmio`, `kvm:kvm_pio`), per-vCPU hardware PMU counters (with automatic `no_pmu` fallback), and non-memory `/proc` stats. A **Heterogeneous Dual-Net** (`OvR Physics-Monotonic LightGBM` + `ExtraTrees`, trained on 4 public datasets + Virtax live captures) fuses with a **Binary Specialist Host-Physics Head** (PMU + No-PMU `ExtraTrees`), a **Dual 6-dim Calibrated Meta-Stacker**, and a **No-PMU-Safe Isolation Forest** OOD detector plus per-`Point` sibling Welford drift — packaged as compact `.json.gz` models (`1.6 MB` total).
+2. **Sub-Second Live-Memory Shadow-Fork + Transparent Zero-Payload Detonation:** On `AMBER`/`RED` alerts or sibling drift, `shade` never guesses and never disrupts the tenant. It captures a live Virtax `Point`, boots an ephemeral clone into fail-closed **`shade-quarantine`** (`Allow(198.18.254.1/32) + Deny(0.0.0.0/0)`), transparently intercepts DNS/TCP via shadow-only eBPF DNAT (`shade_shadow_dnat_ingress`/`egress`, RFC 768 UDP zero-checksum safe) into bounded `shade-sinkhole` (cached `SHADOW_NAT` FD, `Semaphore` connection caps, 3s TCP DNS timeout, `0 B` L7 payload / `0` QNAMEs logged, zero double-counting), runs the trained `model_host` specialist (preventing `llama.cpp` false convictions), **early-exits in `4–15s`** on confirmed attacks, destroys the clone unconditionally, and applies **surgical, class-specific, reversible multi-NIC Virtax egress containment** while retaining the forensic `Point`.
 
 ---
 
@@ -28,26 +28,25 @@ flowchart TB
         VM["Production Tenant MicroVMs\n(shared template Point)"]
         SH["Ephemeral Shadow Clone\n(shade-quarantine: Allow 198.18.254.1/32 + Deny 0.0.0.0/0)"]
         TAP["Virtax TAPs\n• Prod TAP: TCX Order::First passive (TCX_NEXT) -> virtax at_the_machine\n• Shadow TAP: shadow-only eBPF DNAT -> shade-sk0/sk1 (198.18.254.1)"]
-        AG["shade-agent (Single Static Rust Binary + Embedded Multi-Arch eBPF)\n• PERCPU_HASH + Per-VM Isolated Flow Table (1024 cap)\n• Multi-NIC HostMapper (API + VIRTAX_TAPS + fdinfo)\n• Per-vCPU PMU + KVM tracepoints + /proc stats"]
-        SK["shade-sinkhole (Transparent Zero-Payload Detonation)\n• Synthetic DNS (:5353, 0 QNAMEs logged)\n• Catch-All TCP Tarpit (:19443, SHADOW_NAT orig-port lookup, 0 B L7 logged)"]
+        AG["shade-agent (Single Static Rust Binary + Embedded Multi-Arch eBPF)\n• PERCPU_HASH + Per-VM Rate-Limited FLOW_SAMPLES & SYN_PULSES\n• Multi-NIC HostMapper (API + VIRTAX_TAPS + fdinfo)\n• Per-vCPU PMU + KVM tracepoints + /proc stats"]
+        SK["shade-sinkhole (Bounded Transparent Zero-Payload Detonation)\n• Synthetic DNS (:5353, 3s TCP timeout, 0 QNAMEs logged)\n• Catch-All TCP Tarpit (:19443, cached SHADOW_NAT FD, 512-conn cap, 0 B L7)"]
         VM --> TAP
         SH --> TAP
         TAP --> AG
         SH -. shadow-only DNAT .-> SK
     end
 
-    subgraph Ctrl["shade-controller (Authenticated Rust Binary + Embedded React UI)"]
-        AUTH["Constant-Time Bearer Auth (SHADE_API_KEY / SHADE_INGEST_KEY)\n• Default 127.0.0.1 bind + Explicit CORS"]
-        CORE["crates/shade-core (Embeddable Zero-Dep Library, 44µs pure-Rust)\n• Compact .json.gz Two-Head Fusion (v4c_31, 1.6 MB)\n• Per-Point Sibling Welford Drift + No-PMU-Safe IsoForest\n• ML-Backed Verdict Engine + Early-Exit (4-15s) + Surgical Egress Profiles"]
-        ORC["Shadow-Fork Orchestrator\n• Pre-flight Isolation Guard + Per-Worker Guardrails\n• Capture Point -> Clone -> Transparent Observe -> Verdict -> Always Destroy\n• 45s Hard TTL Watchdog + Startup Orphan Sweeper + Dead-VM TTL Reaper"]
-        CNT["Multi-NIC Reversible Containment (async SQLite WAL)\n• observe | shadow_verify | auto_contain\n• Per-NIC Prior-Egress Snapshots, Before->After Diffs & 1-Click Restore"]
+    subgraph Ctrl["shade-controller (Thin Authenticated Host Around shade-core)"]
+        AUTH["Constant-Time Bearer Auth (SHADE_API_KEY / SHADE_INGEST_KEY)\n• Default 127.0.0.1 bind + Explicit CORS + ?token= SSE-only"]
+        CORE["crates/shade-core (Embeddable Zero-HTTP/SQLite/CLI Library)\n• VirtaxControlPlane + CaseStore + TelemetrySource Traits\n• Compact .json.gz Two-Head Fusion (v4c_31, 1.6 MB) + Sibling Drift\n• ShadowGuardrails + ShadowOrchestrator (Early-Exit 4-15s, ML Verdicts)"]
+        CNT["Multi-NIC Reversible Containment (async batched SQLite WAL)\n• observe | shadow_verify | auto_contain (persisted across restarts)\n• Per-NIC Prior-Egress Snapshots, Rollback-Safe & 1-Click Restore"]
         UI["Embedded Operator Web UI + Authenticated SSE /api/v1/stream"]
-        AUTH --> CORE --> ORC --> CNT --> UI
+        AUTH --> CORE --> CNT --> UI
     end
 
     AG -->|"5s/10s FeatureVector (Bearer)"| AUTH
-    SK -->|"Live SinkholeEvents (Bearer)"| AUTH
-    ORC <-->|"VirtaxClient (virtax 0.1.16 SDK)"| Worker
+    SK -->|"Batched SinkholeEvents (Bearer)"| AUTH
+    CORE <-->|"VirtaxControlPlane (virtax 0.1.16 SDK)"| Worker
 ```
 
 ---
@@ -62,7 +61,7 @@ flowchart TB
 | **In-Guest Control** | `0` calls (`in_guest_exec_calls = 0`) | Zero in-guest agents; `shade-agent`/`shade-ebpf`/`shade-core` never call `MachineHandle::exec` or `MachineHandle::fs` |
 | **Fail-Open Production** | Production TAPs run strictly passive `TCX_NEXT` (`-1`) | Killing `shade-agent` (`kill -9`) causes **0% packet loss** and leaves Virtax's `at_the_machine` untouched |
 | **Fail-Closed Quarantine** | Verified `Allow(198.18.254.1/32) + Deny(0.0.0.0/0)` before every boot | Even if `shade-agent` dies mid-fork, Virtax blocks 100% of public/prod traffic (`DNS=BLOCKED HTTPS=BLOCKED PROD=BLOCKED`) |
-| **API Auth & Isolation** | Constant-time Bearer tokens (`SHADE_API_KEY` + `SHADE_INGEST_KEY`), `127.0.0.1` default bind, explicit CORS | Unauthenticated requests rejected with `HTTP 401`; per-VM 1024-flow cap eliminates cross-tenant LRU eviction DoS |
+| **API Auth & DoS Bounds** | Constant-time Bearer tokens (`SHADE_API_KEY` + `SHADE_INGEST_KEY`), `?token=` strictly limited to `/api/v1/stream`, `127.0.0.1` default bind, explicit CORS | Unauthenticated & non-SSE query-token requests rejected with `HTTP 401`; per-VM 1024-flow cap, `SYN_PULSES` 64/s/CPU cap, and 512-conn tarpit semaphore eliminate noisy-neighbor DoS |
 
 Verify the static privacy invariant yourself:
 ```bash
@@ -88,27 +87,39 @@ All 6 tenant microVMs forked from a single shared Virtax `Point`, including our 
 
 | Operational Metric | Target (`spec.md`) | Measured on `fleet-cairn` |
 |---|---|---|
-| Pure-Rust Inference Latency (`shade-core`, `v4c_31` `.json.gz`) | `< 1 ms` | **`44.0 µs / window`** (bit-for-bit Python↔Rust parity `max_diff = 1.15e-7`) |
+| Pure-Rust Inference Latency (`shade-core`, 50 mixed non-zero vectors) | `< 1 ms` | **`~44–62 µs / window`** (Python↔Rust parity `max_diff = 1.15e-7`) |
 | Shadow-Fork Boot Latency (`shade-quarantine`) | `< 1.0s` | **`82 – 189 ms`** (combined capture+boot `184 – 482 ms` unloaded) |
 | `shade-agent` RSS / CPU (`PERCPU_HASH` + embedded eBPF) | `< 150 MB` / `< 2%` | **`18.4 MB RSS` / `0.21%` host CPU** |
-| `shade-sinkhole` RSS / CPU (transparent DNS + catch-all tarpit) | lightweight | **`22.9 MB RSS` / `0.01%` host CPU** |
+| `shade-sinkhole` RSS / CPU (bounded transparent DNS + tarpit) | lightweight | **`22.9 MB RSS` / `0.01%` host CPU** (0 `BPF_OBJ_GET`/sec steady state) |
 | Quarantine Escape Test (`1.1.1.1:53`, `8.8.8.8:443`, prod VM) | 100% blocked | **`DNS=BLOCKED · HTTPS=BLOCKED · PROD=BLOCKED`** |
 | Fail-Open (`kill -9 shade-agent` during live traffic) | `0%` packet loss | **`0%` packet loss** (TCX `Order::First` auto-detached) |
 | Model Artifact Footprint (`models/*.json.gz`) | compact | **`1.6 MB` total** (down from `7.8 MB` uncompressed) |
 
-### 2. Calibrated Two-Head Fusion Accuracy (`v4c_31`, One-Shot Holdouts, Zero Leakage)
+### 2. Calibrated Two-Head Fusion Accuracy (`v4c_31`, Frozen `.json.gz` Models)
 
-Trained on **114+ independent real-binary Virtax VM runs** (real `XMRig 6.22.2` 25%–100%, `Nmap 7.95` fast/med/stealth/horiz/vert, HTTP+TLS C2 with/without DGA, HTTP+TLS exfil vs. **11 hard negatives** including real `llama.cpp`, `cargo build --release`, `gcc -O2`, SQLite OLTP, `zstd`/`gzip`/`ffmpeg`, `benign-backup`, `benign-dev-poller`, `benign-pkg-sync`, `benign-web`, `benign-idle`, `benign-idle-os`) + **4 public datasets** (`DI-cryptominingdetection`, `CTU-13`, `CIC-IDS2017`, `UNSW-NB15`). Full reports in [ml/eval_report_v2_holdout.md](file:///Users/wessel/shade/ml/eval_report_v2_holdout.md), [ml/eval_report.md](file:///Users/wessel/shade/ml/eval_report.md), and [ml/ITERATION_LOG.md](file:///Users/wessel/shade/ml/ITERATION_LOG.md).
+Trained on **114+ independent real-binary Virtax VM runs** (real `XMRig 6.22.2` 25%–100%, `Nmap 7.95` fast/med/stealth/horiz/vert, HTTP+TLS C2 with/without DGA, HTTP+TLS exfil vs. **11 hard negatives** including real `llama.cpp`, `cargo build --release`, `gcc -O2`, SQLite OLTP, `zstd`/`gzip`/`ffmpeg`, `benign-backup`, `benign-dev-poller`, `benign-pkg-sync`, `benign-web`, `benign-idle`, `benign-idle-os`) + **4 public datasets** (`DI-cryptominingdetection`, `CTU-13`, `CIC-IDS2017`, `UNSW-NB15`). Full reports in [ml/eval_report_v2_holdout.md](ml/eval_report_v2_holdout.md), [ml/eval_report.md](ml/eval_report.md), and [ml/ITERATION_LOG.md](ml/ITERATION_LOG.md).
 
-| Evaluation Set (`v4c_31` Frozen `.json.gz` Champion) | PMU Macro F1 | No-PMU Macro F1 | Benign FPR (PMU) | VM False-Fork FPR | VM Abuse TPR (2-win) | ECE (PMU) |
+#### Primary Untouched One-Shot Holdout (`virtax_v2_holdout.csv` — 276 Unseen Windows, 15 Unseen VMs: 10 Hard Negatives + 5 Unseen Stealth/Hybrid Abuse)
+
+Captured **strictly after** freezing `v4c_31` `.json.gz` (SHA-256 `06e73637c95297a2...`, zero overlap with dev or v1 locked test) and scored **ONCE**:
+
+| Model (`virtax_v2_holdout.csv`) | Benign FPR (PMU / No-PMU) | VM False-Fork FPR | VM Abuse TPR (2-win) | Stealth Exact Recall (72 wins) | Binary Abuse ECE | IsoForest OOD AUROC |
 |---|---:|---:|---:|---:|---:|---:|
-| **Fresh Sealed Holdout (`virtax_v2_holdout.csv`, 186 unseen benign wins incl. `benign-idle` & `benign-idle-os`)** | — | — | **`0.00%` (0/186)** | **`0.0%` (0/10)** | — | `0.0148` |
-| **Original Locked Test (`virtax_locked_test.csv`, 540 unseen wins / 24 unseen VMs)** | **`0.9905`** | **`0.9887`** | **`0.73%` (2/274)** | **`0.0%` (0/12)** | **`100.0%` (12/12)** | **`0.0141`** |
-| **Unseen Stealth Holdout (`110` wins across 5 stealth workloads)** | **`100.0%` recall** | **`99.1%` recall** | — | — | **`100.0%`** | — |
-| Simple Baseline A (`LogisticRegression`, 28 raw features) | `0.9495` | `0.9495` | `7.30%` | — | `100.0%` | `0.0187` |
+| Simple Baseline A (`LogisticRegression`, 28 raw) | `8.60%` / `8.60%` | `20.0%` (2/10) | `100.0%` (5/5) | — | — | — |
+| Prototype Baseline B (`Iter 1 RF`, 28 raw) | `0.00%` / `0.00%` | `0.0%` (0/10) | `100.0%` (5/5) | — | — | — |
+| **Frozen Champion (`v4c_31` `.json.gz`)** | **`0.00%` / `0.00%` (0/186)** | **`0.0%` (0/10)** | **`100.0%` (5/5)** | **`97.2%` (70/72 both modes)** | **`0.0114`** | **`0.9489`** |
 
-- **Zero False Positives (`0.00%` FPR)** on **9/10** unseen hard negatives in `virtax_locked_test.csv` (real `llama.cpp` 0/45, `cargo` 0/45, `gcc` 0/23, `sqlite3` 0/23, `backup` 0/23, `dev-poller` 0/23, `pkg-sync` 0/23, `web` 0/23, `benign-idle` 1/23 → **`0.0%` VM False-Fork FPR on BOTH PMU & No-PMU!**), plus **`0.00%` (0/186)** on the brand-new sealed `virtax_v2_holdout.csv`!
-- **No-PMU-Safe Isolation Forest OOD AUROC:** **`0.9646`** on unseen locked test.
+- **10/10 unseen hard-negative benign workloads (`0/186` FPs, `0.00%` FPR on both PMU & No-PMU):** `benign-ai-cpu` (`llama.cpp`), `benign-cargo`, `benign-build`, `benign-compress`, `benign-db`, `benign-backup`, `benign-dev-poller`, `benign-idle`, `benign-idle-os`, `benign-web`.
+- **5/5 unseen abuse VMs caught (`100.0%` VM Episode TPR):** `sim-miner-xmrig-40` (`100%` exact), `sim-scanner-stealth` (`100%` exact), `sim-exfil-tls-350K` (`100%` exact), `sim-c2-tls-12s-30j-nodga` (`88.9%` exact), and hybrid `sim-ai-agent-pwned` (`100%` any-abuse as `c2_beacon` at `90–96%` confidence while `model_host` keeps miner probability `<= 1.4%` during `llama.cpp`, yielding overall 5-class Macro F1 `0.8553` due to the hybrid C2/exfil label).
+
+#### v1 Locked Test (Re-Scored Post-`v4c` Idle Gate — `virtax_locked_test.csv`, 540 Windows / 24 VMs) & Public Locked Test (`7,434` Windows)
+
+| Evaluation Set (`v4c_31` Frozen `.json.gz`) | PMU Macro F1 | No-PMU Macro F1 | Benign FPR (PMU) | VM False-Fork FPR | VM Abuse TPR | ECE (PMU) |
+|---|---:|---:|---:|---:|---:|---:|
+| **`virtax_locked_test.csv` (v1, re-scored post-`v4c` idle gate)** | **`0.9905`** | **`0.9887`** | **`0.73%` (2/274)** | **`0.0%` (0/12)** | **`100.0%` (12/12)** | **`0.0141`** |
+| **v1 Stealth Slice (`110` wins across 5 stealth runs)** | **`100.0%` recall** | **`99.1%` recall** | — | — | **`100.0%`** | — |
+| Simple Baseline A (`LogisticRegression`, 28 raw) | `0.9495` | `0.9495` | `7.30%` | — | `100.0%` | `0.0187` |
+
 - **Public Locked Test Benchmarks (`7,434` disjoint windows):** `CIC-IDS2017` **`0.8935`** F1 (`100%` abuse recall), `CTU-13` **`0.8270`** F1, `DI-Crypto` **`80.0%` exact / `100.0%` any-abuse**, unseen out-of-domain `UNSW-NB15` `0.3153` F1.
 
 ---
@@ -116,9 +127,9 @@ Trained on **114+ independent real-binary Virtax VM runs** (real `XMRig 6.22.2` 
 ## Upstream Virtax Integration
 
 `shade` is architected so the Virtax team can either deploy it standalone today or merge it natively into `boxd-sh/virtax` with minimal glue:
-- **Embeddable Engine Crate:** [`crates/shade-core`](file:///Users/wessel/shade/crates/shade-core) contains the entire pure-Rust Two-Head classifier, sibling Welford normalizer, ML-backed Shadow-Fork verdict engine, early-exit logic, surgical egress profile builder, and clean `TelemetrySource` / `VirtaxControlPlane` / `CaseStore` traits with **zero Axum/SQLite/CLI dependencies**.
-- **Single-Binary Multi-Arch Agent:** `shade-agent` embeds `shade_ebpf.o` at compile time (`build.rs`, auto-detecting `x86_64` and `aarch64`), with optional `--ebpf-obj` runtime override.
-- **1-Page Engineering RFC:** See [docs/UPSTREAM_INTEGRATION.md](file:///Users/wessel/shade/docs/UPSTREAM_INTEGRATION.md) for the exact 4-file integration plan across `virtax-worker`, `virtax-net`, `virtax-ctl`, and `[security.abuse]` cluster config.
+- **Embeddable Engine Crate:** [`crates/shade-core`](crates/shade-core) contains the pure-Rust Two-Head classifier, sibling Welford normalizer, `ShadowGuardrails`, `ShadowOrchestrator`, ML-backed verdict & early-exit logic, surgical egress profile builder, and real `VirtaxControlPlane` / `CaseStore` / `TelemetrySource` traits — **literally consumed by `shade-controller` itself**, with **zero Axum, SQLite, CLI, or Virtax SDK dependencies**.
+- **Single-Binary Multi-Arch Agent:** `shade-agent` embeds `shade_ebpf.o` at compile time (`build.rs`, compiling cleanly for both `x86_64` and `aarch64` with arch-guarded KVM exit decoding), with optional `--ebpf-obj` runtime override.
+- **1-Page Engineering RFC:** See [docs/UPSTREAM_INTEGRATION.md](docs/UPSTREAM_INTEGRATION.md) for the exact 4-file integration plan across `virtax-worker`, `virtax-net`, `virtax-ctl`, and `[security.abuse]` cluster config.
 
 ---
 
@@ -138,7 +149,7 @@ The installer auto-generates strong `SHADE_API_KEY` and `SHADE_INGEST_KEY` in `/
 ### 2. Operator CLI (`shade-ctl`)
 ```bash
 export SHADE_API_KEY="<key-from-/etc/shade/shade.env>"
-shade-ctl verify                           # Live 6-check self-audit (privacy, latency, isolation, auth, BTF, PMU)
+shade-ctl verify                           # Live 7-check self-audit (privacy, 50-vec latency, worker heartbeat, isolation, auth, BTF, PMU)
 shade-ctl status                           # Cluster health + live 0 B Privacy Proof
 shade-ctl machines                         # Live Risk Matrix (Two-Head scores, tiers & surgical egress state)
 shade-ctl cases                            # Shadow-Fork timeline, early-exit times, handshakes & bytes trapped
@@ -156,10 +167,10 @@ source /tmp/shade-demo/demo.env
 ./target/release/shade-ctl verify
 bash demo/run-demo.sh --cleanup
 ```
-See [demo/VIDEO_SCRIPT.md](file:///Users/wessel/shade/demo/VIDEO_SCRIPT.md) for the 2:30 walkthrough runbook.
+See [demo/VIDEO_SCRIPT.md](demo/VIDEO_SCRIPT.md) for the 2:30 walkthrough runbook.
 
 ---
 
 ## License
 
-Dual-licensed under [Apache-2.0 or MIT](file:///Users/wessel/shade/LICENSE).
+Dual-licensed under [Apache-2.0 or MIT](LICENSE).

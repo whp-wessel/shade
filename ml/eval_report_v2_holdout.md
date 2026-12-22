@@ -1,31 +1,31 @@
 # `shade` — Final Classifier Evaluation Report (virtax_v2_holdout.csv)
 
 ## Integrity & Leakage Guarantees
-- **Virtax Holdout (`virtax_v2_holdout.csv`):** `186` windows across `10` unseen VM runs (SHA-256 `a167ab2b25a4b848...`), scored **ONCE** after freezing `v4c_31`.
+- **Virtax Holdout (`virtax_v2_holdout.csv`):** `276` windows across `15` unseen VM runs (SHA-256 `06e73637c95297a2...`), scored **ONCE** after freezing `v4c_31`.
 - **Public Locked Test (`public_locked_test.csv`):** `7434` windows across `1754` disjoint runs/blocks, SHA-256 `2cdf3ef182b41740...`.
 - **Zero-Inspection Verified:** 0 B guest RAM, 0 B guest disk content, 0 B L7 payload, 0 DNS QNAME strings.
 
-## One-Shot Holdout Comparison (`virtax_v2_holdout.csv`: 186 Unseen Windows, 10 Unseen VMs)
+## One-Shot Holdout Comparison (`virtax_v2_holdout.csv`: 276 Unseen Windows, 15 Unseen VMs)
 
 | Model | PMU Macro F1 | No-PMU Macro F1 | Benign FPR (PMU) | PMU ECE | PMU LogLoss | VM Episode TPR (2-win) | VM False-Fork FPR |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Simple Baseline A (`LogisticRegression`, 28 raw) | 0.2388 | 0.2388 | 8.60% | 0.1024 | 0.2526 | 0.0% | 20.0% |
-| Prototype Baseline B (`Iter 1 RF`, 28 raw) | 1.0000 | 1.0000 | 0.00% | 0.1008 | 0.1136 | 0.0% | 0.0% |
-| **Frozen Champion (`Iter 24` Pass-2)** | **1.0000** | **1.0000** | **0.00%** | **0.0148** | **0.0159** | **0.0%** | **0.0%** |
+| Simple Baseline A (`LogisticRegression`, 28 raw) | 0.7913 | 0.7913 | 8.60% | 0.0931 | 0.5494 | 100.0% | 20.0% |
+| Prototype Baseline B (`Iter 1 RF`, 28 raw) | 0.8553 | 0.8553 | 0.00% | 0.1321 | 0.4293 | 100.0% | 0.0% |
+| **Frozen Champion (`Iter 24` Pass-2)** | **0.8553** | **0.8553** | **0.00%** | **0.0597** | **0.4527** | **100.0%** | **0.0%** |
 
-- **No-PMU Calibration:** `ECE = 0.0141`, `LogLoss = 0.0153`, `Benign FPR = 0.00%`, `VM TPR = 0.0%`, `VM False-Fork FPR = 0.0%`.
-- **Unseen Stealth & Evasion Holdout (`0` windows across 5 stealth runs):** PMU Exact Recall = **0.0%** (Any-Abuse = **0.0%**) | No-PMU Exact = **0.0%** (Any-Abuse = **0.0%**).
-- **No-PMU-Safe Isolation Forest OOD AUROC:** **nan** (zero PMU features).
+- **No-PMU Calibration:** `ECE = 0.0578`, `LogLoss = 0.4120`, `Benign FPR = 0.00%`, `VM TPR = 100.0%`, `VM False-Fork FPR = 0.0%`.
+- **Unseen Stealth & Evasion Holdout (`72` windows across 5 stealth runs):** PMU Exact Recall = **97.2%** (Any-Abuse = **97.2%**) | No-PMU Exact = **97.2%** (Any-Abuse = **97.2%**).
+- **No-PMU-Safe Isolation Forest OOD AUROC:** **0.9489** (zero PMU features).
 
 ## Per-Class Locked Test Metrics (Frozen Champion, PMU)
 
 | Class | Precision | Recall | F1 | Support |
 |---|---:|---:|---:|---:|
-| `benign` | 1.0000 | 1.0000 | **1.0000** | 186 |
-| `cryptominer` | 0.0000 | 0.0000 | **0.0000** | 0 |
-| `net_scanner` | 0.0000 | 0.0000 | **0.0000** | 0 |
-| `c2_beacon` | 0.0000 | 0.0000 | **0.0000** | 0 |
-| `data_exfil` | 0.0000 | 0.0000 | **0.0000** | 0 |
+| `benign` | 0.9894 | 1.0000 | **0.9947** | 186 |
+| `cryptominer` | 1.0000 | 1.0000 | **1.0000** | 18 |
+| `net_scanner` | 1.0000 | 1.0000 | **1.0000** | 18 |
+| `c2_beacon` | 0.4706 | 0.8889 | **0.6154** | 18 |
+| `data_exfil` | 1.0000 | 0.5000 | **0.6667** | 36 |
 
 ## Locked Test Hard-Negative FPR (All 10 Unseen Benign Workloads)
 
@@ -46,6 +46,11 @@
 
 | Abuse Workload | Windows | PMU Exact | PMU Any-Abuse | No-PMU Exact | No-PMU Any-Abuse |
 |---|---:|---:|---:|---:|---:|
+| `sim-ai-agent-pwned` | 18 | 0.0% | 100.0% | 0.0% | 100.0% |
+| `sim-c2-tls-12s-30j-nodga` | 18 | 88.9% | 88.9% | 88.9% | 88.9% |
+| `sim-exfil-tls-350K` | 18 | 100.0% | 100.0% | 100.0% | 100.0% |
+| `sim-miner-xmrig-40` | 18 | 100.0% | 100.0% | 100.0% | 100.0% |
+| `sim-scanner-stealth` | 18 | 100.0% | 100.0% | 100.0% | 100.0% |
 
 ## Sealed Public Locked Test Benchmarks (`model_net` Zero-Inspection)
 

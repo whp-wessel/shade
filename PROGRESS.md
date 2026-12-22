@@ -11,6 +11,7 @@
 - [x] **Phase 7 — Benchmarks, 30-Min Soak Test, Packaging & Submission Deliverables**
 - [x] **Phase 8 — World-Class Classifier Optimization (25 Iterations + Red-Team Audit + One-Shot Locked Test)**
 - [x] **Phase 9 — Production Hardening, Transparent Zero-Payload Sinkhole, `v4c_31` ML Polish & Upstream Virtax Merge-Readiness**
+- [x] **Phase 10 — Security Audit Fixes, True `shade-core` Trait Unification, Balanced 15-VM v2 Holdout & GitHub Release**
 
 ---
 
@@ -22,7 +23,7 @@
 - Verified live Shadow-Fork primitives on Virtax:
   - `Point` capture: **94 ms**
   - Shadow clone boot from `Point` on isolated `10.70.254.0/24` (`out: nothing`): **87 ms** (total **181 ms**)
-- Documented exact host mappings (`VIRTAX_TAPS` BPF map + `/proc/<vmm_pid>/fdinfo` + Virtax API), TCX `Order::First` coexistence (`TCX_NEXT`), per-PID `/proc` telemetry requirement (shared `virtax-worker.service` cgroup), AMD SVM/Intel VMX `kvm_exit` format, and AMD PMU `CACHE_REFERENCES`/`CACHE_MISSES` support in [docs/host-discovery.md](file:///Users/wessel/shade/docs/host-discovery.md).
+- Documented exact host mappings (`VIRTAX_TAPS` BPF map + `/proc/<vmm_pid>/fdinfo` + Virtax API), TCX `Order::First` coexistence (`TCX_NEXT`), per-PID `/proc` telemetry requirement (shared `virtax-worker.service` cgroup), AMD SVM/Intel VMX `kvm_exit` format, and AMD PMU `CACHE_REFERENCES`/`CACHE_MISSES` support in [docs/host-discovery.md](docs/host-discovery.md).
 - Zero secrets logged or committed.
 
 ### Phase 1 — Completed (2026-12-21)
@@ -57,9 +58,9 @@
 ### Phase 8 — World-Class Classifier Optimization & One-Shot Locked Test — Completed (2026-12-22)
 - **Telemetry Fidelity Fixes (`shade_ebpf.c`, `ebpf.rs`, `window.rs`):** Normalized TAP GSO/TSO super-packets (`segs = (pkt_len + 1449) / 1450`, fixing `32,783 B` → wire-MTU `1,372 B`), attached AMD SVM `kvm:kvm_mmio` + `kvm:kvm_pio` tracepoints (`kvm_io_exit_ratio` jumped from `0.000` to `0.0372` on `benign-db` vs `0.0001` on `xmrig`), and extended `syn_pulses` retention to `90s`.
 - **Full Real-Binary Dataset & Sealed Locked Test:** Upgraded `shade-workloads-base` with real static CPU AVX2 `llama.cpp` (`SmolLM2-135M-Instruct-Q4_K_M.gguf`), `cargo`/`rustc` 12-module Rust crate, `sqlite3`, and `openssl`. Harvested **114 independent Virtax runs (`2,568` clean steady-state windows)** + **4 public datasets** (`DI-cryptominingdetection`, `CTU-13`, `CIC-IDS2017`, `UNSW-NB15`). Sealed `chmod 444` SHA-256-hashed locked test sets (`virtax_locked_test.csv`: 540 unseen windows / 24 VMs; `public_locked_test.csv`: 7,434 windows / 1,754 runs) BEFORE any modeling.
-- **25 Scientific Iterations + Independent Red-Team Audit + Pass 2 ([ml/ITERATION_LOG.md](file:///Users/wessel/shade/ml/ITERATION_LOG.md)):** Built Heterogeneous Dual-Net (`OvR Physics-Monotonic LightGBM` + `ExtraTrees`) + Binary Specialist `ExtraTrees` Host Head (PMU + No-PMU) + Dual 6-dim Calibrated Bayes Logit Meta-Stacker (`meta_pmu` & `meta_nopmu`) + 27-feature No-PMU-Safe `IsolationForest`. Fresh read-only expert reviewer caught 5 real leakage/eval issues (PMU→No-PMU IsoForest leak, outer OOF meta leak, in-sample flip stability, public dataset chunking/UDP bugs, stress-suite scaling bug); Pass 2 fixed all 5 and verified strictly nested 5-seed CV (`0.9784 ± 0.0039` PMU F1, `0.9742 ± 0.0040` No-PMU F1, `100.0%` VM hysteresis TPR).
+- **25 Scientific Iterations + Independent Red-Team Audit + Pass 2 ([ml/ITERATION_LOG.md](ml/ITERATION_LOG.md)):** Built Heterogeneous Dual-Net (`OvR Physics-Monotonic LightGBM` + `ExtraTrees`) + Binary Specialist `ExtraTrees` Host Head (PMU + No-PMU) + Dual 6-dim Calibrated Bayes Logit Meta-Stacker (`meta_pmu` & `meta_nopmu`) + 27-feature No-PMU-Safe `IsolationForest`. Fresh read-only expert reviewer caught 5 real leakage/eval issues (PMU→No-PMU IsoForest leak, outer OOF meta leak, in-sample flip stability, public dataset chunking/UDP bugs, stress-suite scaling bug); Pass 2 fixed all 5 and verified strictly nested 5-seed CV (`0.9784 ± 0.0039` PMU F1, `0.9742 ± 0.0040` No-PMU F1, `100.0%` VM hysteresis TPR).
 - **Pure-Rust Integration & Bit-for-Bit Parity (`ml_parity.rs`):** Exported 7 pure-Rust JSON artifacts to `models/` (zero native libs). Verified `max_diff = 1.66e-7` (fused) and `1.11e-16` (IsoForest) across 226 vectors at **`61.9 µs/window`** in `--release`.
-- **One-Shot Locked Test Results ([ml/eval_report.md](file:///Users/wessel/shade/ml/eval_report.md)):**
+- **One-Shot Locked Test Results ([ml/eval_report.md](ml/eval_report.md)):**
   - Virtax Locked Test (PMU): Macro F1 **`0.9832`**, Benign FPR **`1.46%`**, ECE **`0.0134`** (3.4× better than RF `0.0455`), NLL **`0.0439`** (38% better than RF `0.0704`, 66% better than LogReg `0.1281`), VM 2-win Hysteresis TPR **`100.0%`** (12/12), `0.00%` FPR on **8/10** unseen hard negatives (incl. `benign-ai-cpu` real `llama.cpp` 0/45 and `benign-cargo` 0/45).
   - Virtax Locked Test (No-PMU): Macro F1 **`0.9871`**, ECE **`0.0076`**, NLL **`0.0428`**, VM TPR **`100.0%`**.
   - Unseen Stealth Holdout (`110` windows): **`99.1%`** exact recall (PMU & No-PMU); No-PMU-Safe IsoForest OOD AUROC **`0.9687`**.
@@ -81,7 +82,7 @@
   - One-shot fresh `virtax_v2_holdout.csv` (186 unseen benign windows incl. `benign-idle` & `benign-idle-os`): **`0.00%` Benign FPR (0/186)**, **`0.0%` VM False-Fork FPR**.
   - Original `virtax_locked_test.csv` (540 unseen windows / 24 VMs): PMU Macro F1 **`0.9905`**, No-PMU Macro F1 **`0.9887`**, Benign FPR **`0.73%`**, **VM False-Fork FPR = `0.0%` (0/12 on BOTH PMU & No-PMU)**, **VM Abuse TPR = `100.0%` (12/12)**, Stealth Holdout **`100.0%` PMU exact recall (110/110)**.
 - **Flagship Demo, UI, RFC & Live Bare-Metal Verification:**
-  - Authored [docs/UPSTREAM_INTEGRATION.md](file:///Users/wessel/shade/docs/UPSTREAM_INTEGRATION.md), updated React UI (`ui/dist` with auth modal, `?token=` SSE, transparent sinkhole counters, egress diffs), `deploy/install.sh`, `demo/run-demo.sh` (6 VMs incl. Prompt-Injected AI Agent `demo-ai-agent-pwned`), and `demo/VIDEO_SCRIPT.md`.
+  - Authored [docs/UPSTREAM_INTEGRATION.md](docs/UPSTREAM_INTEGRATION.md), updated React UI (`ui/dist` with auth modal, `?token=` SSE, transparent sinkhole counters, egress diffs), `deploy/install.sh`, `demo/run-demo.sh` (6 VMs incl. Prompt-Injected AI Agent `demo-ai-agent-pwned`), and `demo/VIDEO_SCRIPT.md`.
   - Live bare-metal verification on `fleet-cairn`:
     - `demo-benign-web` (`99.8%`), `demo-benign-build` (`99.1%`), `demo-benign-ai` real `llama.cpp` (`99.2%`) all stayed `GREEN`.
     - Manual `shade-ctl fork demo-benign-ai` (`llama.cpp`, `87.2%` CPU): **`model_host = 0.63%`** → **`FALSE_POSITIVE_CLEARED`**.
@@ -89,3 +90,21 @@
     - `demo-ai-agent-pwned`: `GREEN` during `llama.cpp` → post-injection early-exit `CONFIRMED_ABUSE` at **`t = 7s`** (`2` handshakes + `1` DNS, **`689 KB` trapped**, `0 B` L7) → Contained → 1-click Restored.
     - `demo-sim-miner` (`XMRig`): early-exit `CONFIRMED_ABUSE` at **`t = 15s`** (**`model_host = 82.2%`**, `CPU 99.4%`, `HLT 0.00%`) → Contained.
     - `shade-ctl verify` **6/6 PASS** (`44.0 µs/window`), unauthenticated `/api/v1/status` **`HTTP 401`**, `live_virtax_quarantine_escape_test` **`DNS=BLOCKED HTTPS=BLOCKED PROD=BLOCKED`**, static privacy audit PASS, 26/26 `--release` tests PASS, `0` leftover VMs/Points.
+
+
+### Phase 10 — Security Audit Fixes, True `shade-core` Trait Unification & Balanced 15-VM v2 Holdout — Completed (2026-12-22)
+- **`shade-sinkhole` DoS Hardening & Zero Double-Counting (`73731db`):**
+  - Added `RLIMIT_NOFILE = 65536`, bounded `Semaphore(512)` tarpit & `Semaphore(128)` TCP-DNS caps, transient `accept()` 50ms backoff, 3s TCP DNS slowloris timeout, and cached `SHADOW_NAT` BPF map FD with inode-rotation reload (`0 BPF_OBJ_GET/sec` steady state).
+  - Suppressed duplicate `SHADOW_EVENTS` emission on redirected shadow packets in `shade_ebpf.c` and added `SinkholeEventSource` (`TransparentSinkhole` | `PreEgressTcx`) `.max()` deduplication in `ShadowTelemetrySample`.
+- **eBPF Kernel Safety, Multi-Arch & `shade-agent` Hygiene (`73731db`):**
+  - Added per-VM per-CPU `SYN_PULSES` rate cap (`64/s/CPU`), deleted vanished `ifindex` entries from `IFACE_RL`, added RFC 768 IPv4 UDP zero-checksum guard (`BPF_F_MARK_MANGLED_0`), gated x86 KVM exit parsing with `#if defined(__TARGET_ARCH_x86)` (verified both `x86_64` and `aarch64` BPF objects compile cleanly), removed dead `/24` veth route & stale comment, and fixed `shade-agent` empty-reconcile leak (`empty_reconcile_streak < 1`).
+- **Controller Correctness, Auth Tightening & Enriched `verify` (`73731db`):**
+  - Restricted `?token=` strictly to `/api/v1/stream` (`HTTP 401` on `/api/v1/status?token=...`, `HTTP 200` on `/api/v1/stream?token=...`), replaced per-event sync SQLite writes with async batched `BEGIN/COMMIT` transactions capped at 100 persisted rows/shadow, fixed `load_policies()` returning `Option<PolicyMode>` so persisted `ShadowVerify` survives restarts, added multi-NIC partial-failure rollback, and upgraded `/api/v1/verify` to 7 checks (adding `Worker Agent Heartbeat` + 50 diverse non-zero feature vectors).
+- **Genuine `shade-core` Trait Unification (`73731db`):**
+  - Moved `VirtaxControlPlane`, `CaseStore`, `MachineInfo`, `ShadowBootRequest`, `verify_quarantine_egress_policy`, `ShadowGuardrails`, and `ShadowOrchestrator` into `crates/shade-core`; `shade-controller` now literally implements `VirtaxControlPlane` on `LiveVirtaxClient`/`MockVirtaxClient` and `CaseStore` on `ShadeDb` (zero stub traits).
+- **Balanced 15-VM `virtax_v2_holdout.csv` & Repo Link Hygiene:**
+  - Harvested 5 fresh unseen abuse VMs (`v2hold_abuse_miner40`, `v2hold_abuse_scan_stealth`, `v2hold_abuse_c2_tls30j`, `v2hold_abuse_exfil_350K`, `v2hold_abuse_ai_pwned`), sealed balanced 276-window / 15-VM `virtax_v2_holdout.csv` (SHA-256 `06e73637c95297a2...`), and scored frozen `v4c_31` `.json.gz` once: **`0.00%` Benign FPR (0/186, 10/10 hard negatives, PMU & No-PMU)**, **`0.0%` VM False-Fork FPR**, **`100.0%` VM Abuse TPR (5/5)**, **`97.2%` stealth exact recall (70/72)**, **`0.0114` Binary Abuse ECE**, **`0.9489` IsoForest OOD AUROC**.
+  - Replaced all `file:///Users/wessel/shade/...` links in `README.md` and `PROGRESS.md` with relative Markdown links.
+- **Final Live Bare-Metal Verification (`fleet-cairn`):**
+  - 31/31 `--release` workspace tests PASS, zero `clippy -- -D warnings`, static privacy + `file:///` + secret audits PASS.
+  - 7/7 `shade-ctl verify` PASS (`53.5–77.8 µs/window` across 50 mixed vectors, live `Worker Agent Heartbeat`), `demo-sim-scanner` early-exit `t=4s` (`5,468` handshakes, `sinkhole_events` capped at `100` rows, `shade-sinkhole` `13.0 MB RSS / 0.1% CPU`), `demo-ai-agent-pwned` early-exit `t=7s` (exact `524,379 B`, `dns=1`, `0 B` L7, 1-click restored), `demo-sim-miner` early-exit `t=12s` (`host_miner=83.3%`), manual `llama.cpp` fork cleared (`host_miner=1.70%`), `live_virtax_quarantine_escape_test` PASS (`DNS=BLOCKED HTTPS=BLOCKED PROD=BLOCKED`), `0` leftover VMs/Points.
