@@ -3,7 +3,7 @@
 You are building **`shade`**, a Zero-Inspection Abuse Classifier & Shadow-Fork Quarantine system for Virtax microVMs (Virtax Holiday Hackathon, deadline Jan 2, 23:59 CET).
 
 ## Source of Truth
-1. **`spec.md`** — Authoritative architecture, feature vector, state machines, and Qualification of Done. Read it completely before writing code.
+1. **`README.md`** — Architecture, privacy guarantees, measured benchmarks, and quickstart. Read it completely before writing code. Feature names, threat classes, policy modes, and case phases are defined in `crates/shade-common/src/`.
 2. **`docs/host-discovery.md`** — Generated in Phase 0 from the actual Virtax Linux host. Treat it as ground truth for Virtax SDK/CLI signatures, kernel/BTF/PMU capabilities, VMM PID/cgroup/TAP mapping, and nftables layout.
 3. **`PROGRESS.md`** — Maintain a concise phase checklist and current blocker/status log here after every completed milestone.
 
@@ -34,18 +34,17 @@ You are building **`shade`**, a Zero-Inspection Abuse Classifier & Shadow-Fork Q
 
 ---
 
-## Execution & Phase-Gate Rules
+## Execution Rules
 
-Follow Phases 0 → 7 in `spec.md` strictly in order. Do NOT skip ahead.
-
-For every phase:
+All planned phases are complete (see `PROGRESS.md`). For every further change:
 1. **Plan briefly** (files to create/edit and verification command).
 2. **Implement cleanly** with small, cohesive modules and `VirtaxClient` trait abstraction (`LiveVirtaxClient` + `MockVirtaxClient`).
-3. **Verify before advancing**:
+3. **Verify before committing**:
    - `cargo fmt --check`
    - `cargo clippy --workspace --all-targets`
    - `cargo test --workspace`
-   - Run the phase-specific live/integration verification from `spec.md`.
+   - `cd ui && npm run build` after any UI change, and commit `ui/dist` with it, because `shade-controller` embeds it.
+   - If the change affects behaviour on a real cluster, run `demo/run-demo.sh` and `shade-ctl verify` on a Virtax host, then `demo/run-demo.sh --cleanup`.
    - Run the privacy audit grep to confirm zero forbidden APIs/paths exist in `crates/shade-agent` and `crates/shade-ebpf`.
 4. **Update `PROGRESS.md`** with what passed, measured latencies/metrics, and any host-specific caveats discovered.
 

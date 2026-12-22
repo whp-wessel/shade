@@ -70,11 +70,11 @@
 
 
 ### Phase 9 — Production Hardening, Transparent Sinkhole & Upstream Merge-Readiness — Completed (2026-12-22)
-- **Embeddable `shade-core` Crate & Security Hardening (`f7b2d9c`):**
+- **Embeddable `shade-core` Crate & Security Hardening (`73ef1cc`):**
   - Extracted zero-dependency `crates/shade-core` (`TwoHeadClassifier` with `.json.gz`/`.json` loading, `SiblingNormalizer`, `verdict.rs` ML-backed Shadow-Fork verdict & early-exit engine, `policy.rs` class-specific surgical Virtax egress profiles + `Before → After` diffs, `traits.rs`).
   - Fixed `llama.cpp` Shadow-Fork false-conviction bug (`verdict.rs` uses trained `model_host_{pmu,nopmu}` specialist instead of crude `cpu_mean >= 0.78`).
   - Added constant-time Bearer auth (`SHADE_API_KEY` + `SHADE_INGEST_KEY`), explicit `--cors-origins`, default `127.0.0.1:8080` bind, `parking_lot` locks, `spawn_blocking` SQLite WAL (`egress_snapshots_v2`), per-worker `ShadowGuardrails`, dead-VM TTL reaper (`> 60s`), guaranteed CoW `copied_disk` cleanup on boot error/timeout, multi-NIC containment/restore, and `shade-ctl verify`.
-- **Transparent Zero-Payload Quarantine Sinkhole & Lock-Free eBPF (`b6a5c2b`):**
+- **Transparent Zero-Payload Quarantine Sinkhole & Lock-Free eBPF (`44c9ec7`):**
   - Upgraded `shade_ebpf.c` to lock-free `BPF_MAP_TYPE_PERCPU_HASH` (`IFACE_STATS`, `KVM_STATS`, `IFACE_RL`) and per-VM rate-limited `FLOW_SAMPLES` ringbuf + isolated 1024-flow table in `window.rs` (eliminates global 65k LRU scan & cross-tenant eviction DoS).
   - Added shadow-only transparent eBPF DNAT (`shade_shadow_dnat_ingress` + `shade_shadow_dnat_egress` via `SHADOW_NAT` pinned map + local `shade-sk0`/`shade-sk1` veth at `198.18.254.1/32`). Production TAPs remain 100% passive `TCX_NEXT`; shadow clones remain fail-closed `Allow(198.18.254.1/32) + Deny(0.0.0.0/0)` with zero host `nftables` mutation.
   - Embedded multi-arch `shade_ebpf.o` into single-binary `shade-agent` (`build.rs`), fixed deterministic network-byte-order `VIRTAX_TAPS` IPv4 decoding, cleaned `/proc/<pid>/io`, and fixed first-tick `cpu_util = 0.0` cold-start priming bias in `compute.rs` + `main.rs`.
@@ -94,14 +94,14 @@
 
 
 ### Phase 10 — Security Audit Fixes, True `shade-core` Trait Unification & Balanced 15-VM v2 Holdout — Completed (2026-12-22)
-- **`shade-sinkhole` DoS Hardening & Zero Double-Counting (`73731db`):**
+- **`shade-sinkhole` DoS Hardening & Zero Double-Counting (`4a77334`):**
   - Added `RLIMIT_NOFILE = 65536`, bounded `Semaphore(512)` tarpit & `Semaphore(128)` TCP-DNS caps, transient `accept()` 50ms backoff, 3s TCP DNS slowloris timeout, and cached `SHADOW_NAT` BPF map FD with inode-rotation reload (`0 BPF_OBJ_GET/sec` steady state).
   - Suppressed duplicate `SHADOW_EVENTS` emission on redirected shadow packets in `shade_ebpf.c` and added `SinkholeEventSource` (`TransparentSinkhole` | `PreEgressTcx`) `.max()` deduplication in `ShadowTelemetrySample`.
-- **eBPF Kernel Safety, Multi-Arch & `shade-agent` Hygiene (`73731db`):**
+- **eBPF Kernel Safety, Multi-Arch & `shade-agent` Hygiene (`4a77334`):**
   - Added per-VM per-CPU `SYN_PULSES` rate cap (`64/s/CPU`), deleted vanished `ifindex` entries from `IFACE_RL`, added RFC 768 IPv4 UDP zero-checksum guard (`BPF_F_MARK_MANGLED_0`), gated x86 KVM exit parsing with `#if defined(__TARGET_ARCH_x86)` (verified both `x86_64` and `aarch64` BPF objects compile cleanly), removed dead `/24` veth route & stale comment, and fixed `shade-agent` empty-reconcile leak (`empty_reconcile_streak < 1`).
-- **Controller Correctness, Auth Tightening & Enriched `verify` (`73731db`):**
+- **Controller Correctness, Auth Tightening & Enriched `verify` (`4a77334`):**
   - Restricted `?token=` strictly to `/api/v1/stream` (`HTTP 401` on `/api/v1/status?token=...`, `HTTP 200` on `/api/v1/stream?token=...`), replaced per-event sync SQLite writes with async batched `BEGIN/COMMIT` transactions capped at 100 persisted rows/shadow, fixed `load_policies()` returning `Option<PolicyMode>` so persisted `ShadowVerify` survives restarts, added multi-NIC partial-failure rollback, and upgraded `/api/v1/verify` to 7 checks (adding `Worker Agent Heartbeat` + 50 diverse non-zero feature vectors).
-- **Genuine `shade-core` Trait Unification (`73731db`):**
+- **Genuine `shade-core` Trait Unification (`4a77334`):**
   - Moved `VirtaxControlPlane`, `CaseStore`, `MachineInfo`, `ShadowBootRequest`, `verify_quarantine_egress_policy`, `ShadowGuardrails`, and `ShadowOrchestrator` into `crates/shade-core`; `shade-controller` now literally implements `VirtaxControlPlane` on `LiveVirtaxClient`/`MockVirtaxClient` and `CaseStore` on `ShadeDb` (zero stub traits).
 - **Balanced 15-VM `virtax_v2_holdout.csv` & Repo Link Hygiene:**
   - Harvested 5 fresh unseen abuse VMs (`v2hold_abuse_miner40`, `v2hold_abuse_scan_stealth`, `v2hold_abuse_c2_tls30j`, `v2hold_abuse_exfil_350K`, `v2hold_abuse_ai_pwned`), sealed balanced 276-window / 15-VM `virtax_v2_holdout.csv` (SHA-256 `06e73637c95297a2...`), and scored frozen `v4c_31` `.json.gz` once: **`0.00%` Benign FPR (0/186, 10/10 hard negatives, PMU & No-PMU)**, **`0.0%` VM False-Fork FPR**, **`100.0%` VM Abuse TPR (5/5)**, **`97.2%` stealth exact recall (70/72)**, **`0.0114` Binary Abuse ECE**, **`0.9489` IsoForest OOD AUROC**.
