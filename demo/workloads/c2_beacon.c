@@ -63,12 +63,13 @@ int main(int argc, char **argv) {
     int port = (argc > 2) ? atoi(argv[2]) : 8443;
     double interval_sec = (argc > 3) ? atof(argv[3]) : 5.0;
     double jitter_pct = (argc > 4) ? atof(argv[4]) : 5.0;
+    int enable_dga = (argc > 5) ? atoi(argv[5]) : 1;
 
     srand((unsigned)time(NULL) ^ (unsigned)getpid());
     int seq = 0;
     while (1) {
         send_beacon(host, port, seq);
-        if (seq % 2 == 0) {
+        if (enable_dga && (seq % 2 == 0)) {
             synthetic_dga_probe(seq);
         }
         seq++;

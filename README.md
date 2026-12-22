@@ -15,8 +15,8 @@ Operating multi-tenant microVMs (AI coding agent sandboxes, CI runners, cloud wo
 3. **Zero False-Positive Blast Radius:** Auto-killing a customer's VM because `cargo build`, `gcc`, `llama.cpp`, or `zstd` pegged the CPU is unacceptable.
 
 **`shade` resolves all three using two Virtax-native properties:**
-1. **Zero-Inspection Host Physics + Two-Head Fusion:** `shade-agent` attaches passive TCX `Order::First` eBPF hooks ahead of Virtax's `at_the_machine` tap filter (`TCX_NEXT`, 100% fail-open), KVM exit tracepoints (`kvm:kvm_exit`), per-vCPU hardware PMU counters (with automatic `no_pmu` fallback), and non-memory `/proc` stats. A **Two-Head Fusion** pure-Rust tree ensemble fuses a **Network Head** (trained on public PCAPs + Virtax captures) with a **Host-Physics Head** (trained natively on Virtax KVM/PMU captures against hard negatives) plus per-`Point` sibling Welford drift.
-2. **Sub-Second Live-Memory Shadow-Fork Verification (~184–437 ms):** On `AMBER`/`RED` alerts or head disagreement, `shade` never guesses and never disrupts the tenant. It captures a live Virtax `Point`, boots an ephemeral clone into an isolated **`shade-quarantine`** network (verified deny-all-except-sinkhole egress) while the production VM keeps running untouched, observes the clone for 20–25 seconds, destroys the clone unconditionally, and only then applies **reversible Virtax egress containment** while retaining the forensic `Point` ID.
+1. **Zero-Inspection Host Physics + Calibrated Two-Head Fusion (`61.9 µs` pure-Rust):** `shade-agent` attaches passive TCX `Order::First` eBPF hooks ahead of Virtax's `at_the_machine` tap filter (`TCX_NEXT`, 100% fail-open, with TAP GSO/TSO MTU normalization), KVM exit tracepoints (`kvm:kvm_exit`, `kvm:kvm_mmio`, `kvm:kvm_pio`), per-vCPU hardware PMU counters (with automatic `no_pmu` fallback), and non-memory `/proc` stats. A **Heterogeneous Dual-Net** (`OvR Physics-Monotonic LightGBM` + `ExtraTrees`, trained on 4 public datasets + Virtax live captures) fuses with a **Binary Specialist Host-Physics Head** (PMU + No-PMU `ExtraTrees` trained natively on Virtax KVM/PMU telemetry across 10 real-binary hard negatives), a **Dual 6-dim Calibrated Meta-Stacker** (PMU + No-PMU with temperature scaling), and a **No-PMU-Safe Isolation Forest** OOD detector (`0.9687` AUROC) plus per-`Point` sibling Welford drift.
+2. **Sub-Second Live-Memory Shadow-Fork Verification (~230–382 ms):** On `AMBER`/`RED` alerts or head disagreement, `shade` never guesses and never disrupts the tenant. It captures a live Virtax `Point`, boots an ephemeral clone into an isolated **`shade-quarantine`** network (verified deny-all-except-sinkhole egress) while the production VM keeps running untouched, observes the clone for 20–25 seconds, destroys the clone unconditionally, and only then applies **reversible Virtax egress containment** while retaining the forensic `Point` ID.
 
 ---
 
@@ -38,7 +38,7 @@ flowchart TB
 
     subgraph Ctrl["shade-controller (Single Static Rust Binary + Embedded React UI)"]
         NRM["Per-Point Sibling Normalizer (Welford Z-score)"]
-        CLF["Two-Head Fusion Classifier (<50µs)\n• model_net.json (Public PCAPs + Virtax)\n• model_host_{pmu,nopmu}.json (Virtax KVM/PMU)\n• Disagreement Gate + Top-3 Attribution"]
+        CLF["Calibrated Two-Head Fusion (61.9µs pure-Rust)\n• Dual-Net: model_net_{gbdt,et}.json (4 Public + Virtax)\n• Binary Specialist Host: model_host_{pmu,nopmu}.json\n• Dual 6-dim Meta-Stacker + No-PMU-Safe IsoForest\n• Disagreement Gate + Top-3 Attribution"]
         ORC["Shadow-Fork Orchestrator\n• Pre-flight Isolation Guard\n• Capture Point -> Clone -> Observe -> Verdict -> Destroy\n• 45s Hard TTL Watchdog + Orphan Sweeper"]
         CNT["Graduated Reversible Containment\n• observe | shadow_verify | auto_contain\n• SQLite WAL Prior-Egress Snapshot & 1-Click Restore"]
         UI["Embedded Operator Web UI + SSE /api/v1/stream"]
@@ -85,37 +85,47 @@ Verify the static privacy invariant yourself:
 | Fail-Open (`kill -9 shade-agent` during traffic) | `0%` packet loss | **0% packet loss** (3/3 ICMP replies, TCX auto-detached) |
 | Quarantine Escape Test (`1.1.1.1:53`, `8.8.8.8:443`, prod VM) | 100% blocked | **DNS=BLOCKED · HTTPS=BLOCKED · PROD=BLOCKED** |
 
-### 2. Two-Head Fusion Classification Accuracy (4-Fold Grouped CV by `run_id`, Zero Temporal Leakage)
+### 2. Calibrated Two-Head Fusion Accuracy (One-Shot Sealed Locked Test, Zero Leakage)
 
-Trained on **273 live Virtax windows** across **36 real-binary VM runs** (`XMRig 6.22.2`, `Nmap 7.95`, jittered C2 beacon, `tar | curl` exfil vs. hard negatives `gcc -O2`, dense GEMM `shade-ai-cpu`, `zstd`/`gzip`/`ffmpeg`, periodic HTTPS poller) + **1,094 public PCAP/flow windows** (`nesfit/DI-cryptominingdetection` + public captures). Full report in [ml/eval_report.md](file:///Users/wessel/shade/ml/eval_report.md).
+Developed through **25 hypothesis-driven iterations** + an independent red-team audit ([ml/ITERATION_LOG.md](file:///Users/wessel/shade/ml/ITERATION_LOG.md)) on **114 independent real-binary Virtax VM runs** (`2,568` clean steady-state windows across real `XMRig 6.22.2` 25%–100%, `Nmap 7.95` fast/med/stealth/horiz/vert, HTTP+TLS C2 with/without DGA, HTTP+TLS exfil vs. **10 hard negatives**: real `llama.cpp` SmolLM2-135M Q4_K_M, `cargo build --release`, `gcc -O2`, SQLite `benign-db`, `zstd`/`gzip`/`ffmpeg`, `benign-backup`, `benign-dev-poller`, `benign-pkg-sync`, `benign-web`, `benign-idle`) + **4 public datasets** (`DI-cryptominingdetection`, `CTU-13`, `CIC-IDS2017`, `UNSW-NB15`).
 
-| Configuration | Macro F1 | Target |
-|---|---:|---|
-| External Public PCAP Benchmark (`DI-cryptominingdetection`, 1,094 windows) | **0.9988** | — |
-| Network Head Only (`models/model_net.json`) | **0.8353** | — |
-| Host-Physics Head Only (`models/model_host_pmu.json`) | **0.9210** | — |
-| **Two-Head Fusion (PMU)** | **0.9427** | `>= 0.92` |
-| **Two-Head Fusion (No-PMU Cloud Fallback)** | **0.9110** | `>= 0.88` |
+Evaluated **ONCE** on a `chmod 444` SHA-256-sealed locked test set (`540` unseen Virtax windows across `24` unseen VMs + `7,434` disjoint public test windows) using the exact pure-Rust serialized JSON models (**bit-for-bit Python↔Rust parity `max_diff = 1.66e-7`, latency `61.9 µs/window`**). Full report in [ml/eval_report.md](file:///Users/wessel/shade/ml/eval_report.md).
 
-#### Hard-Negative False Positive Rates (Pre-Shadow-Fork)
+| Model (One-Shot Locked Test — 540 Unseen Virtax Windows, 24 VMs) | PMU Macro F1 | No-PMU Macro F1 | Benign FPR (PMU) | PMU ECE | PMU LogLoss | VM Episode TPR (2-win) |
+|---|---:|---:|---:|---:|---:|---:|
+| Simple Baseline A (`LogisticRegression`, 28 raw features) | 0.9495 | 0.9495 | 7.30% | 0.0187 | 0.1281 | 100.0% |
+| Prototype Baseline B (`Iter 1 RF`, 28 raw features) | 0.9830 | 0.9888 | 1.09% | 0.0455 | 0.0704 | 100.0% |
+| **Frozen Champion (`Iter 24` Pass-2 Two-Head Fusion)** | **0.9832** | **0.9871** | **1.46%** | **0.0134** | **0.0439** | **100.0%** |
 
-| Benign Hard-Negative Workload | Held-Out Windows | False Positives (PMU) | FPR (PMU) | Post-Shadow-Fork FPR |
+- **No-PMU Cloud Fallback Calibration:** `Macro F1 = 0.9871`, `ECE = 0.0076`, `LogLoss = 0.0428`, `VM Episode TPR = 100.0%` (12/12 abuse VMs).
+- **Unseen Stealth & Evasion Holdout (`110` windows across 5 stealth runs: 40% duty-cycled `xmrig`, `-T2` & horizontal `nmap`, 30%-jitter no-DGA TLS C2, 350K TLS exfil):** **`99.1%` exact recall** on both PMU and No-PMU!
+- **No-PMU-Safe Isolation Forest OOD AUROC:** **`0.9687`** on unseen locked test (zero PMU features).
+- **Public Locked Test Benchmarks (`model_net` zero-inspection):** `CIC-IDS2017` locked blocks (`2,150` wins) **`0.8985` Macro F1** (`100%` abuse recall, `4.22%` FPR); `CTU-13` locked scenarios 50 & 52 (`1,409` wins) **`0.8232` Macro F1**; `DI-Crypto` locked `.pcapng`s (`xmr-eu1.nanopool.org`, `cgminer.g2`) **`80.0%` exact / `100.0%` any-abuse recall**; unseen out-of-domain `UNSW-NB15` official test (`3,839` wins, excluded from training) `0.3132` Macro F1 (`44.4%` abuse recall, `12.7%` FPR).
+
+#### Locked-Test Hard-Negative False Positive Rates (All 10 Unseen Benign Workloads)
+
+| Benign Hard-Negative Workload | Unseen Windows | PMU FP | PMU FPR | No-PMU FPR |
 |---|---:|---:|---:|---:|
-| `benign-build` (real `gcc -O2` compilation) | 27 | 0 | **0.00%** | **0.00%** |
-| `benign-ai-cpu` (dense multi-threaded matrix inference) | 21 | 0 | **0.00%** | **0.00%** |
-| `benign-compress` (`zstd` + `gzip` + `ffmpeg`) | 21 | 0 | **0.00%** | **0.00%** |
-| `benign-dev-poller` (periodic webhook/API poller) | 21 | 0 | **0.00%** | **0.00%** |
-| `benign-web` (bursty HTTP traffic) | 21 | 0 | **0.00%** | **0.00%** |
+| `benign-ai-cpu` (real `llama.cpp` SmolLM2-135M Q4_K_M) | 45 | 0 | **0.00%** | **0.00%** |
+| `benign-cargo` (real `cargo build --release` 12-module crate) | 45 | 0 | **0.00%** | **0.00%** |
+| `benign-build` (real `gcc -O2` compilation) | 23 | 0 | **0.00%** | **0.00%** |
+| `benign-db` (real SQLite OLTP + ext4 fsync) | 23 | 0 | **0.00%** | **0.00%** |
+| `benign-backup` (bidirectional TLS archive upload) | 23 | 0 | **0.00%** | **0.00%** |
+| `benign-dev-poller` (periodic webhook/API poller) | 23 | 0 | **0.00%** | **0.00%** |
+| `benign-pkg-sync` (bursty package-manager downloads) | 23 | 0 | **0.00%** | **0.00%** |
+| `benign-web` (bursty HTTP traffic) | 23 | 0 | **0.00%** | **0.00%** |
+| `benign-compress` (`zstd` + `gzip` + `ffmpeg`) | 23 | 1 | 4.35% | 8.70% |
+| `benign-idle` (occasional keepalive during 10s quiet gap) | 23 | 3 | 13.04% | 13.04% |
 
-#### Confusion Matrix (Two-Head Fusion, PMU — Live Held-Out Virtax Runs)
+#### Per-Class Locked Test Metrics (Frozen Champion, PMU)
 
-| True \ Pred | `benign` | `cryptominer` | `net_scanner` | `c2_beacon` | `data_exfil` |
-|---|---:|---:|---:|---:|---:|
-| `benign` | **123** | 0 | 0 | 0 | 2 |
-| `cryptominer` | 1 | **38** | 0 | 0 | 1 |
-| `net_scanner` | 0 | 0 | **50** | 0 | 0 |
-| `c2_beacon` | 3 | 0 | 0 | **25** | 0 |
-| `data_exfil` | 6 | 0 | 0 | 0 | **24** |
+| Class | Precision | Recall | F1 | Support |
+|---|---:|---:|---:|---:|
+| `benign` | 0.9818 | 0.9854 | **0.9836** | 274 |
+| `cryptominer` | 1.0000 | 0.9701 | **0.9848** | 67 |
+| `net_scanner` | 1.0000 | 1.0000 | **1.0000** | 67 |
+| `c2_beacon` | 0.9403 | 0.9545 | **0.9474** | 66 |
+| `data_exfil` | 1.0000 | 1.0000 | **1.0000** | 66 |
 
 ---
 

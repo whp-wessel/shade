@@ -223,13 +223,24 @@ static __always_inline int process_packet(struct __sk_buff *skb, int is_vm_egres
     __sync_fetch_and_add(&st->headers_observed, 1);
 
     if (is_vm_egress) {
+        // Normalize virtio-net GSO/TSO super-packets (> 1500B MTU) into wire-equivalent
+        // MTU segments so packet size mean/stddev and PPS match wire-level public PCAPs 1:1.
+        __u64 segs = 1;
+        if (pkt_len > 1500) {
+            segs = (pkt_len + 1449) / 1450;
+        }
+        __u64 seg_len = pkt_len / segs;
         __sync_fetch_and_add(&st->egress_bytes, pkt_len);
-        __sync_fetch_and_add(&st->egress_pkts, 1);
+        __sync_fetch_and_add(&st->egress_pkts, segs);
         __sync_fetch_and_add(&st->egress_pkt_size_sum, pkt_len);
-        __sync_fetch_and_add(&st->egress_pkt_size_sq_sum, pkt_len * pkt_len);
+        __sync_fetch_and_add(&st->egress_pkt_size_sq_sum, segs * seg_len * seg_len);
     } else {
+        __u64 segs = 1;
+        if (pkt_len > 1500) {
+            segs = (pkt_len + 1449) / 1450;
+        }
         __sync_fetch_and_add(&st->ingress_bytes, pkt_len);
-        __sync_fetch_and_add(&st->ingress_pkts, 1);
+        __sync_fetch_and_add(&st->ingress_pkts, segs);
     }
 
     __u16 sport = 0, dport = 0;
@@ -407,6 +418,26 @@ int shade_kvm_exit(struct kvm_exit_tp_args *ctx) {
         }
     }
 
+    return 0;
+}
+
+SEC("tracepoint/kvm/kvm_mmio")
+int shade_kvm_mmio(void *ctx) {
+    __u32 tgid = (__u32)(bpf_get_current_pid_tgid() >> 32);
+    struct kvm_stats *ks = bpf_map_lookup_elem(&KVM_STATS, &tgid);
+    if (!ks)
+        return 0;
+    __sync_fetch_and_add(&ks->io_mmio_exits, 1);
+    return 0;
+}
+
+SEC("tracepoint/kvm/kvm_pio")
+int shade_kvm_pio(void *ctx) {
+    __u32 tgid = (__u32)(bpf_get_current_pid_tgid() >> 32);
+    struct kvm_stats *ks = bpf_map_lookup_elem(&KVM_STATS, &tgid);
+    if (!ks)
+        return 0;
+    __sync_fetch_and_add(&ks->io_mmio_exits, 1);
     return 0;
 }
 

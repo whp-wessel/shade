@@ -9,6 +9,7 @@
 - [x] **Phase 5 — Graduated Containment, HTTP/SSE API & `shade-ctl` CLI**
 - [x] **Phase 6 — Embedded Operator Web UI (`ui/`) & Reproducible Live Demo (`demo/`)**
 - [x] **Phase 7 — Benchmarks, 30-Min Soak Test, Packaging & Submission Deliverables**
+- [x] **Phase 8 — World-Class Classifier Optimization (25 Iterations + Red-Team Audit + One-Shot Locked Test)**
 
 ---
 
@@ -51,3 +52,15 @@
 - Verified End-to-End Live Demo Loop (`demo/run-demo.sh`): 5 VMs forked from one shared Virtax `Point` — `demo-benign-web` (`99.1% benign`) and `demo-benign-build` (`95.7% benign`) stayed `GREEN` and untouched; `demo-sim-scanner` (92ms capture / 92ms boot / 2,599 SYNs), `demo-sim-miner` (339ms / 98ms), and `demo-sim-c2` (118ms / 95ms / 5 callbacks) were all automatically detected, Shadow-Fork confirmed, and surgically egress-contained with 0 leftover shadow clones.
 - Verified reversible `shade-ctl restore` (`out: nothing` → `out: everything`), live policy mode switching (`observe` / `shadow_verify` / `auto_contain` + per-label `tier=infra`), embedded UI `HTTP 200`, and 11-VM scale overhead (**12.2 MB RSS**, **0.14% host CPU**).
 - Authored submission-ready `README.md`, `LICENSE`, `demo/VIDEO_SCRIPT.md`, and `deploy/install.sh` + systemd units.
+
+### Phase 8 — World-Class Classifier Optimization & One-Shot Locked Test — Completed (2026-12-22)
+- **Telemetry Fidelity Fixes (`shade_ebpf.c`, `ebpf.rs`, `window.rs`):** Normalized TAP GSO/TSO super-packets (`segs = (pkt_len + 1449) / 1450`, fixing `32,783 B` → wire-MTU `1,372 B`), attached AMD SVM `kvm:kvm_mmio` + `kvm:kvm_pio` tracepoints (`kvm_io_exit_ratio` jumped from `0.000` to `0.0372` on `benign-db` vs `0.0001` on `xmrig`), and extended `syn_pulses` retention to `90s`.
+- **Full Real-Binary Dataset & Sealed Locked Test:** Upgraded `shade-workloads-base` with real static CPU AVX2 `llama.cpp` (`SmolLM2-135M-Instruct-Q4_K_M.gguf`), `cargo`/`rustc` 12-module Rust crate, `sqlite3`, and `openssl`. Harvested **114 independent Virtax runs (`2,568` clean steady-state windows)** + **4 public datasets** (`DI-cryptominingdetection`, `CTU-13`, `CIC-IDS2017`, `UNSW-NB15`). Sealed `chmod 444` SHA-256-hashed locked test sets (`virtax_locked_test.csv`: 540 unseen windows / 24 VMs; `public_locked_test.csv`: 7,434 windows / 1,754 runs) BEFORE any modeling.
+- **25 Scientific Iterations + Independent Red-Team Audit + Pass 2 ([ml/ITERATION_LOG.md](file:///Users/wessel/shade/ml/ITERATION_LOG.md)):** Built Heterogeneous Dual-Net (`OvR Physics-Monotonic LightGBM` + `ExtraTrees`) + Binary Specialist `ExtraTrees` Host Head (PMU + No-PMU) + Dual 6-dim Calibrated Bayes Logit Meta-Stacker (`meta_pmu` & `meta_nopmu`) + 27-feature No-PMU-Safe `IsolationForest`. Fresh read-only expert reviewer caught 5 real leakage/eval issues (PMU→No-PMU IsoForest leak, outer OOF meta leak, in-sample flip stability, public dataset chunking/UDP bugs, stress-suite scaling bug); Pass 2 fixed all 5 and verified strictly nested 5-seed CV (`0.9784 ± 0.0039` PMU F1, `0.9742 ± 0.0040` No-PMU F1, `100.0%` VM hysteresis TPR).
+- **Pure-Rust Integration & Bit-for-Bit Parity (`ml_parity.rs`):** Exported 7 pure-Rust JSON artifacts to `models/` (zero native libs). Verified `max_diff = 1.66e-7` (fused) and `1.11e-16` (IsoForest) across 226 vectors at **`61.9 µs/window`** in `--release`.
+- **One-Shot Locked Test Results ([ml/eval_report.md](file:///Users/wessel/shade/ml/eval_report.md)):**
+  - Virtax Locked Test (PMU): Macro F1 **`0.9832`**, Benign FPR **`1.46%`**, ECE **`0.0134`** (3.4× better than RF `0.0455`), NLL **`0.0439`** (38% better than RF `0.0704`, 66% better than LogReg `0.1281`), VM 2-win Hysteresis TPR **`100.0%`** (12/12), `0.00%` FPR on **8/10** unseen hard negatives (incl. `benign-ai-cpu` real `llama.cpp` 0/45 and `benign-cargo` 0/45).
+  - Virtax Locked Test (No-PMU): Macro F1 **`0.9871`**, ECE **`0.0076`**, NLL **`0.0428`**, VM TPR **`100.0%`**.
+  - Unseen Stealth Holdout (`110` windows): **`99.1%`** exact recall (PMU & No-PMU); No-PMU-Safe IsoForest OOD AUROC **`0.9687`**.
+  - Public Locked Test: `CIC-IDS2017` `0.8985` F1, `CTU-13` `0.8232` F1, `DI-Crypto` `80%` exact / `100%` any-abuse, unseen `UNSW-NB15` `0.3132` F1.
+- **Live End-to-End Virtax Re-Verification (`demo/run-demo.sh` + real `llama.cpp`):** `demo-benign-ai` (`99.4% benign`), `demo-benign-build` (`99.5% benign`), and `demo-benign-web` (`99.9% benign`) stayed `GREEN`; `demo-sim-miner` (`100.0%`), `demo-sim-scanner` (`99.9%`), and `demo-sim-c2` (`99.6%`) were Shadow-Fork confirmed (`109–288 ms` capture, `94–148 ms` boot) and contained with `0 B` guest RAM/disk/L7 inspection and `0` leftover VMs/Points.

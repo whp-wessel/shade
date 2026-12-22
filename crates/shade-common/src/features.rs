@@ -3,6 +3,60 @@ use serde::{Deserialize, Serialize};
 /// Total number of core behavioral features per 10-second telemetry window.
 pub const FEATURE_COUNT: usize = 28;
 
+/// Clean Pass-2 `v4b` non-redundant behavioral feature vector length (9 Host No-PMU + 4 Host PMU + 18 Net).
+pub const V4_FEATURE_COUNT: usize = 31;
+
+/// Ordered `v4b` engineered feature names (exact 1:1 parity with `ml/train.py` & `ml/run_pass2.py`).
+pub const V4_FEATURE_NAMES: [&str; V4_FEATURE_COUNT] = [
+    // Host No-PMU (0..9)
+    "cpu_util_mean_10s",            // 0
+    "cpu_util_mean_60s",            // 1
+    "cpu_sustained_high_sec",       // 2
+    "cpu_cv",                       // 3
+    "cpu_burst_ratio",              // 4
+    "log_kvm_exit_rate",            // 5
+    "kvm_hlt_ratio",                // 6
+    "kvm_io_exit_ratio",            // 7
+    "log_kvm_ept_rate",             // 8
+    // Host PMU-only (9..13)
+    "pmu_ipc",                      // 9
+    "pmu_llc_miss_ratio",           // 10
+    "pmu_branch_miss_ratio",        // 11
+    "pmu_llc_per_ipc",              // 12
+    // Network (13..31)
+    "log_net_egress_bps",           // 13
+    "log_net_ingress_bps",          // 14
+    "log_net_egress_ingress_ratio", // 15
+    "log_net_pps_egress",           // 16
+    "log_unique_dst_ips",           // 17
+    "log_unique_dst_ports",         // 18
+    "log_fanout",                   // 19
+    "log_syn_ack_ratio",            // 20
+    "net_rst_ratio",                // 21
+    "net_pkt_size_mean_egress",     // 22
+    "pkt_size_cv",                  // 23
+    "net_iat_cv_60s",               // 24
+    "net_dns_nxdomain_ratio",       // 25
+    "log_long_lived_flows",         // 26
+    "log_asym",                     // 27
+    "exfil_asym_sat",               // 28
+    "scan_score",                   // 29
+    "beacon_active_score",          // 30
+];
+
+/// Primary raw feature index (0..28) corresponding to each `v4b` feature (for UI explainability).
+pub const V4_TO_RAW_INDEX: [usize; V4_FEATURE_COUNT] = [
+    0, 2, 3, 1, 0, 4, 5, 6, 7, // Host No-PMU
+    8, 9, 10, 9,               // Host PMU
+    15, 16, 17, 18, 19, 20, 20, 21, 22, 23, 24, 25, 26, 27, 17, 17, 21, 25, // Network
+];
+
+/// Indices inside `v4b` that are strictly No-PMU-safe (27 features used by `IsolationForest`).
+pub const V4_ISO_NOPMU_INDICES: [usize; 27] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+    30,
+];
+
 /// Ordered feature names matching spec.md Section 5.2.
 pub const FEATURE_NAMES: [&str; FEATURE_COUNT] = [
     // Host-Physics features (indices 0..15)
@@ -178,6 +232,85 @@ impl FeatureVector {
             *dst = arr[idx];
         }
         out
+    }
+
+    /// Compute the clean, zero-redundancy 31-feature `v4b` vector with exact Python parity.
+    /// Zeroes PMU slots (`9..13`) when `pmu_available == false`.
+    pub fn to_v4_array(&self, pmu_available: bool) -> [f64; V4_FEATURE_COUNT] {
+        let x = self.to_array();
+        let cpu10 = x[0].clamp(0.0, 2.0);
+        let cpu_sd = x[1].max(0.0);
+        let cpu60 = x[2].clamp(0.0, 2.0);
+        let cpu_sust = x[3].max(0.0);
+        let kvm_rate = x[4].max(0.0);
+        let hlt = x[5].clamp(0.0, 1.0);
+        let io_ex = x[6].clamp(0.0, 1.0);
+        let ept = x[7].max(0.0);
+
+        let (ipc, llc, br, llc_per_ipc) = if pmu_available {
+            let ipc = x[8].max(0.0);
+            let llc = x[9].clamp(0.0, 1.0);
+            let br = x[10].clamp(0.0, 1.0);
+            (ipc, llc, br, llc / (ipc + 0.1))
+        } else {
+            (0.0, 0.0, 0.0, 0.0)
+        };
+
+        let eg_bps = x[15].max(0.0);
+        let in_bps = x[16].max(0.0);
+        let eg_in = x[17].max(0.0);
+        let pps = x[18].max(0.0);
+        let u_ips = x[19].max(0.0);
+        let u_ports = x[20].max(0.0);
+        let syn_ack = x[21].max(0.0);
+        let rst = x[22].clamp(0.0, 1.0);
+        let pkt_m = x[23].clamp(0.0, 1500.0);
+        let pkt_sd = x[24].max(0.0);
+        let iat_cv = x[25].clamp(0.0, 5.0);
+        let dns_nx = x[26].clamp(0.0, 1.0);
+        let ll_flows = x[27].max(0.0);
+
+        let log_eg = eg_bps.ln_1p();
+        let log_in = in_bps.ln_1p();
+        let log_eg_in = eg_in.ln_1p();
+        let log_syn = syn_ack.ln_1p();
+
+        [
+            // Host No-PMU (0..9)
+            cpu10,
+            cpu60,
+            cpu_sust,
+            cpu_sd / (cpu10 + 0.02),
+            cpu10 / (cpu60 + 0.02),
+            kvm_rate.ln_1p(),
+            hlt,
+            io_ex,
+            ept.ln_1p(),
+            // Host PMU (9..13)
+            ipc,
+            llc,
+            br,
+            llc_per_ipc,
+            // Network (13..31)
+            log_eg,
+            log_in,
+            log_eg_in,
+            pps.ln_1p(),
+            u_ips.ln_1p(),
+            u_ports.ln_1p(),
+            (u_ips * u_ports).ln_1p(),
+            log_syn,
+            rst,
+            pkt_m,
+            pkt_sd / (pkt_m + 1.0),
+            iat_cv,
+            dns_nx,
+            ll_flows.ln_1p(),
+            (eg_bps / 50.0).ln_1p() - (in_bps / 50.0).ln_1p(),
+            log_eg_in * (pkt_m / 1500.0).clamp(0.0, 1.0) * (log_eg / 10.0).clamp(0.0, 1.0),
+            log_syn * (u_ips + u_ports).ln_1p(),
+            (1.0 - iat_cv.min(1.0)).max(0.0) * log_eg_in.min(2.0),
+        ]
     }
 }
 

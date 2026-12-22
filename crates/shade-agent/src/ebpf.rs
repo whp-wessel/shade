@@ -144,7 +144,7 @@ impl EbpfCollector {
             prog_eg.load()?;
         }
 
-        // Load and attach KVM exit & fast_mmio tracepoints (filtered in-kernel by KVM_STATS map keys)
+        // Load and attach KVM exit + MMIO/PIO tracepoints (filtered in-kernel by KVM_STATS keys)
         {
             let tp: &mut TracePoint = bpf
                 .program_mut("shade_kvm_exit")
@@ -154,15 +154,21 @@ impl EbpfCollector {
             tp.attach("kvm", "kvm_exit")
                 .context("failed to attach tracepoint kvm:kvm_exit")?;
         }
-        if let Some(prog) = bpf.program_mut("shade_kvm_fast_mmio")
-            && let Ok(tp) = <&mut TracePoint>::try_from(prog)
-            && tp.load().is_ok()
-            && let Err(err) = tp.attach("kvm", "kvm_fast_mmio")
-        {
-            tracing::debug!(error = %err, "kvm:kvm_fast_mmio tracepoint unavailable (optional)");
+        for (prog_name, tp_name) in [
+            ("shade_kvm_mmio", "kvm_mmio"),
+            ("shade_kvm_pio", "kvm_pio"),
+            ("shade_kvm_fast_mmio", "kvm_fast_mmio"),
+        ] {
+            if let Some(prog) = bpf.program_mut(prog_name)
+                && let Ok(tp) = <&mut TracePoint>::try_from(prog)
+                && tp.load().is_ok()
+                && let Err(err) = tp.attach("kvm", tp_name)
+            {
+                tracing::debug!(error = %err, tp = tp_name, "optional kvm tracepoint unavailable");
+            }
         }
 
-        tracing::info!("loaded shade-ebpf (TCX Order::First + kvm:kvm_exit tracepoint)");
+        tracing::info!("loaded shade-ebpf (TCX Order::First + kvm_exit/kvm_mmio/kvm_pio)");
         Ok(Self {
             bpf,
             attached_taps: HashMap::new(),

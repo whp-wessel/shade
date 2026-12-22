@@ -61,7 +61,8 @@ impl VmWindowState {
     }
 
     pub fn prune_old_pulses(&mut self, now_ns: u64) {
-        let cutoff = now_ns.saturating_sub(60_000_000_000);
+        // Retain 90s of SYN pulses so slow stealth beacons (15s-25s interval) accumulate >= 3 intervals
+        let cutoff = now_ns.saturating_sub(90_000_000_000);
         self.syn_pulses.retain(|_, q| {
             while let Some(&front) = q.front() {
                 if front < cutoff {
@@ -203,8 +204,8 @@ impl VmWindowState {
 
         let kvm_exit_rate = kvm_tot as f64 / n10;
         let kvm_denom = (kvm_tot as f64).max(1.0);
-        let kvm_hlt_ratio = kvm_hlt as f64 / kvm_denom;
-        let kvm_io_exit_ratio = kvm_io as f64 / kvm_denom;
+        let kvm_hlt_ratio = (kvm_hlt as f64 / kvm_denom).clamp(0.0, 1.0);
+        let kvm_io_exit_ratio = (kvm_io as f64 / kvm_denom).clamp(0.0, 1.0);
         let kvm_ept_violation_rate = kvm_ept as f64 / n10;
 
         let (pmu_ipc, pmu_llc_miss_ratio, pmu_branch_miss_ratio) = if pmu_available && pmu_cnt > 0.0

@@ -1,189 +1,1020 @@
 {
-  "cv_folds": 4,
-  "virtax_windows": 273,
-  "virtax_runs": 36,
-  "public_windows": 1094,
-  "macro_f1": {
-    "network_head_only": 0.8353,
-    "host_pmu_head_only": 0.921,
-    "host_nopmu_head_only": 0.9043,
-    "two_head_fusion_pmu": 0.9427,
-    "two_head_fusion_nopmu": 0.911
-  },
-  "public_pcap_benchmark": {
-    "windows": 1094,
-    "classes_present": [
-      "benign",
-      "cryptominer"
-    ],
-    "macro_f1": 0.9988
-  },
-  "hard_negative_fpr": {
-    "benign-ai-cpu": {
-      "windows": 21,
-      "fp_pmu": 0,
-      "fpr_pmu": 0.0,
-      "fp_nopmu": 0,
-      "fpr_nopmu": 0.0
+  "locked_test_manifest": {
+    "public": {
+      "dev_rows": 16452,
+      "dev_runs": 6336,
+      "test_rows": 7434,
+      "test_runs": 1754,
+      "test_sha256": "2cdf3ef182b41740bc8da6d533f40ff5260ceb6d75c9f3145b79bdaa6215353b",
+      "test_label_counts": {
+        "benign": 4259,
+        "net_scanner": 1979,
+        "c2_beacon": 1181,
+        "cryptominer": 15
+      }
     },
-    "benign-build": {
-      "windows": 27,
-      "fp_pmu": 0,
-      "fpr_pmu": 0.0,
-      "fp_nopmu": 0,
-      "fpr_nopmu": 0.0
-    },
-    "benign-compress": {
-      "windows": 21,
-      "fp_pmu": 0,
-      "fpr_pmu": 0.0,
-      "fp_nopmu": 2,
-      "fpr_nopmu": 0.0952
-    },
-    "benign-dev-poller": {
-      "windows": 21,
-      "fp_pmu": 0,
-      "fpr_pmu": 0.0,
-      "fp_nopmu": 0,
-      "fpr_nopmu": 0.0
-    },
-    "benign-idle": {
-      "windows": 14,
-      "fp_pmu": 2,
-      "fpr_pmu": 0.1429,
-      "fp_nopmu": 2,
-      "fpr_nopmu": 0.1429
-    },
-    "benign-web": {
-      "windows": 21,
-      "fp_pmu": 0,
-      "fpr_pmu": 0.0,
-      "fp_nopmu": 0,
-      "fpr_nopmu": 0.0
+    "virtax": {
+      "dev_rows": 2028,
+      "dev_runs": 90,
+      "test_rows": 540,
+      "test_runs": 24,
+      "test_sha256": "d975978809564408a885bd9d0eeba44bfe9667580c945f70f6b1c3b2d6fa1446",
+      "test_label_counts": {
+        "benign": 274,
+        "cryptominer": 67,
+        "net_scanner": 67,
+        "data_exfil": 66,
+        "c2_beacon": 66
+      }
     }
   },
-  "confusion_matrix_pmu": {
-    "labels": [
-      "benign",
-      "cryptominer",
-      "net_scanner",
-      "c2_beacon",
-      "data_exfil"
-    ],
-    "matrix": [
-      [
-        123,
-        0,
-        0,
-        0,
-        2
-      ],
-      [
-        1,
-        38,
-        0,
-        0,
-        1
-      ],
-      [
-        0,
-        0,
-        50,
-        0,
-        0
-      ],
-      [
-        3,
-        0,
-        0,
-        25,
-        0
-      ],
-      [
-        6,
-        0,
-        0,
-        0,
-        24
-      ]
-    ]
+  "baselines_on_locked_test": {
+    "simple_logreg_raw28": {
+      "macro_f1": 0.94947,
+      "benign_fpr": 0.07299,
+      "ece": 0.01868,
+      "log_loss": 0.12815,
+      "hysteresis": {
+        "benign_runs": 12,
+        "benign_false_forks": 2,
+        "vm_false_fork_fpr": 0.1667,
+        "false_fork_runs": [
+          "testlock_idle(benign-idle->c2_beacon)",
+          "testlock_cargo_1c(benign-cargo->cryptominer)"
+        ],
+        "abuse_runs": 12,
+        "abuse_detected": 12,
+        "vm_abuse_tpr": 1.0,
+        "vm_exact_class_tpr": 1.0,
+        "missed_abuse_runs": []
+      }
+    },
+    "prototype_rf_raw28": {
+      "pmu_macro_f1": 0.98301,
+      "nopmu_macro_f1": 0.98881,
+      "pmu_benign_fpr": 0.01095,
+      "pmu_ece": 0.04554,
+      "pmu_log_loss": 0.07044,
+      "pmu_hysteresis": {
+        "benign_runs": 12,
+        "benign_false_forks": 1,
+        "vm_false_fork_fpr": 0.0833,
+        "false_fork_runs": [
+          "testlock_idle(benign-idle->c2_beacon)"
+        ],
+        "abuse_runs": 12,
+        "abuse_detected": 12,
+        "vm_abuse_tpr": 1.0,
+        "vm_exact_class_tpr": 1.0,
+        "missed_abuse_runs": []
+      }
+    }
   },
-  "confusion_matrix_nopmu": {
-    "labels": [
-      "benign",
-      "cryptominer",
-      "net_scanner",
-      "c2_beacon",
-      "data_exfil"
-    ],
-    "matrix": [
-      [
-        121,
-        2,
-        0,
-        0,
-        2
+  "frozen_champion_locked_test": {
+    "pmu": {
+      "n_windows": 540,
+      "n_errors": 9,
+      "macro_f1": 0.98316,
+      "worst_f1_class": "c2_beacon",
+      "worst_class_f1": 0.9474,
+      "worst_recall_class": "c2_beacon",
+      "worst_class_recall": 0.9545,
+      "overall_benign_fpr": 0.0146,
+      "max_workload_fpr": 0.1304,
+      "calibration": {
+        "ece": 0.01339,
+        "bin_abuse_ece": 0.01781,
+        "mid_band_gap": 0.06432,
+        "mid_band_n": 19,
+        "mce": 0.53985,
+        "brier": 0.02113,
+        "log_loss": 0.04388,
+        "bins": [
+          {
+            "bin": "[0.5,0.6]",
+            "count": 6,
+            "avg_conf": 0.5398,
+            "avg_acc": 0.0,
+            "gap": 0.5398
+          },
+          {
+            "bin": "[0.6,0.7]",
+            "count": 7,
+            "avg_conf": 0.6738,
+            "avg_acc": 1.0,
+            "gap": 0.3262
+          },
+          {
+            "bin": "[0.7,0.8]",
+            "count": 5,
+            "avg_conf": 0.7563,
+            "avg_acc": 1.0,
+            "gap": 0.2437
+          },
+          {
+            "bin": "[0.8,0.9]",
+            "count": 8,
+            "avg_conf": 0.8749,
+            "avg_acc": 0.875,
+            "gap": 0.0001
+          },
+          {
+            "bin": "[0.9,1.0]",
+            "count": 514,
+            "avg_conf": 0.9952,
+            "avg_acc": 0.9961,
+            "gap": 0.0009
+          }
+        ]
+      },
+      "hysteresis": {
+        "benign_runs": 12,
+        "benign_false_forks": 1,
+        "vm_false_fork_fpr": 0.0833,
+        "false_fork_runs": [
+          "testlock_idle(benign-idle->c2_beacon)"
+        ],
+        "abuse_runs": 12,
+        "abuse_detected": 12,
+        "vm_abuse_tpr": 1.0,
+        "vm_exact_class_tpr": 1.0,
+        "missed_abuse_runs": []
+      },
+      "per_class": {
+        "benign": {
+          "precision": 0.9818,
+          "recall": 0.9854,
+          "f1": 0.9836,
+          "support": 274
+        },
+        "cryptominer": {
+          "precision": 1.0,
+          "recall": 0.9701,
+          "f1": 0.9848,
+          "support": 67
+        },
+        "net_scanner": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "support": 67
+        },
+        "c2_beacon": {
+          "precision": 0.9403,
+          "recall": 0.9545,
+          "f1": 0.9474,
+          "support": 66
+        },
+        "data_exfil": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "support": 66
+        }
+      },
+      "hard_neg_fpr": {
+        "benign-ai-cpu": {
+          "windows": 45,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-backup": {
+          "windows": 23,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-build": {
+          "windows": 23,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-cargo": {
+          "windows": 45,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-compress": {
+          "windows": 23,
+          "fp": 1,
+          "fpr": 0.0435
+        },
+        "benign-db": {
+          "windows": 23,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-dev-poller": {
+          "windows": 23,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-idle": {
+          "windows": 23,
+          "fp": 3,
+          "fpr": 0.1304
+        },
+        "benign-pkg-sync": {
+          "windows": 23,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-web": {
+          "windows": 23,
+          "fp": 0,
+          "fpr": 0.0
+        }
+      },
+      "abuse_wl_recall": {
+        "sim-c2-http-14s-15j": {
+          "windows": 22,
+          "exact_recall": 0.8636,
+          "any_abuse_recall": 0.8636
+        },
+        "sim-c2-stealth-tls30j": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-c2-tls-5s-12j-dga": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-exfil-http-10M": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-exfil-stealth-350K": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-exfil-tls-5M": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-miner-fb-55": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-miner-stealth-40": {
+          "windows": 22,
+          "exact_recall": 0.9545,
+          "any_abuse_recall": 0.9545
+        },
+        "sim-miner-xmrig-100": {
+          "windows": 23,
+          "exact_recall": 0.9565,
+          "any_abuse_recall": 0.9565
+        },
+        "sim-scanner-fast": {
+          "windows": 23,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-scanner-horizontal": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-scanner-stealth": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        }
+      },
+      "confusion_matrix": [
+        [
+          270,
+          0,
+          0,
+          4,
+          0
+        ],
+        [
+          2,
+          65,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          67,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0,
+          63,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          66
+        ]
       ],
-      [
-        8,
-        31,
-        0,
-        0,
-        1
-      ],
-      [
-        0,
-        0,
-        50,
-        0,
-        0
-      ],
-      [
-        3,
-        0,
-        0,
-        25,
-        0
-      ],
-      [
-        6,
-        0,
-        0,
-        0,
-        24
+      "confident_errors": [
+        {
+          "row_idx": 409,
+          "run_id": "testlock_c2_http14",
+          "workload": "sim-c2-http-14s-15j",
+          "true": "c2_beacon",
+          "pred": "benign",
+          "conf": 0.9942,
+          "true_prob": 0.0056,
+          "cpu10": 0.0,
+          "cpu_sd": 0.0,
+          "hlt": 0.309,
+          "io_ex": 0.0114,
+          "llc": 0.463,
+          "ipc": 0.143,
+          "eg_bps": 0.0,
+          "eg_in": 0.0,
+          "syn_ack": 0.0,
+          "u_ports": 0,
+          "iat_cv": 1.0,
+          "ll_flows": 0,
+          "p_net_pred": "benign(0.97)",
+          "p_host_miner": 0.0,
+          "iso": 0.533
+        },
+        {
+          "row_idx": 53,
+          "run_id": "testlock_idle",
+          "workload": "benign-idle",
+          "true": "benign",
+          "pred": "c2_beacon",
+          "conf": 0.9788,
+          "true_prob": 0.0205,
+          "cpu10": 0.001,
+          "cpu_sd": 0.003,
+          "hlt": 0.304,
+          "io_ex": 0.0131,
+          "llc": 0.494,
+          "ipc": 0.034,
+          "eg_bps": 7.0,
+          "eg_in": 0.07,
+          "syn_ack": 0.0,
+          "u_ports": 1,
+          "iat_cv": 0.109,
+          "ll_flows": 1,
+          "p_net_pred": "c2_beacon(0.85)",
+          "p_host_miner": 0.0,
+          "iso": 0.577
+        },
+        {
+          "row_idx": 47,
+          "run_id": "testlock_idle",
+          "workload": "benign-idle",
+          "true": "benign",
+          "pred": "c2_beacon",
+          "conf": 0.8995,
+          "true_prob": 0.0998,
+          "cpu10": 0.001,
+          "cpu_sd": 0.003,
+          "hlt": 0.301,
+          "io_ex": 0.0108,
+          "llc": 0.46,
+          "ipc": 0.027,
+          "eg_bps": 0.0,
+          "eg_in": 0.0,
+          "syn_ack": 0.0,
+          "u_ports": 1,
+          "iat_cv": 0.109,
+          "ll_flows": 1,
+          "p_net_pred": "c2_beacon(0.77)",
+          "p_host_miner": 0.0,
+          "iso": 0.563
+        },
+        {
+          "row_idx": 446,
+          "run_id": "testlock_c2_http14",
+          "workload": "sim-c2-http-14s-15j",
+          "true": "c2_beacon",
+          "pred": "benign",
+          "conf": 0.576,
+          "true_prob": 0.423,
+          "cpu10": 0.001,
+          "cpu_sd": 0.003,
+          "hlt": 0.294,
+          "io_ex": 0.0111,
+          "llc": 0.461,
+          "ipc": 0.119,
+          "eg_bps": 0.0,
+          "eg_in": 0.0,
+          "syn_ack": 0.0,
+          "u_ports": 1,
+          "iat_cv": 1.0,
+          "ll_flows": 0,
+          "p_net_pred": "cryptominer(0.62)",
+          "p_host_miner": 0.0,
+          "iso": 0.534
+        },
+        {
+          "row_idx": 23,
+          "run_id": "testlock_compress",
+          "workload": "benign-compress",
+          "true": "benign",
+          "pred": "c2_beacon",
+          "conf": 0.5697,
+          "true_prob": 0.4282,
+          "cpu10": 0.304,
+          "cpu_sd": 0.182,
+          "hlt": 0.051,
+          "io_ex": 0.0005,
+          "llc": 0.096,
+          "ipc": 1.456,
+          "eg_bps": 7.0,
+          "eg_in": 0.07,
+          "syn_ack": 0.0,
+          "u_ports": 1,
+          "iat_cv": 1.0,
+          "ll_flows": 0,
+          "p_net_pred": "cryptominer(0.65)",
+          "p_host_miner": 0.002,
+          "iso": 0.562
+        },
+        {
+          "row_idx": 139,
+          "run_id": "testlock_miner_100",
+          "workload": "sim-miner-xmrig-100",
+          "true": "cryptominer",
+          "pred": "benign",
+          "conf": 0.5323,
+          "true_prob": 0.4658,
+          "cpu10": 0.833,
+          "cpu_sd": 0.373,
+          "hlt": 0.0,
+          "io_ex": 0.0001,
+          "llc": 0.286,
+          "ipc": 0.985,
+          "eg_bps": 0.0,
+          "eg_in": 0.0,
+          "syn_ack": 0.0,
+          "u_ports": 0,
+          "iat_cv": 1.0,
+          "ll_flows": 0,
+          "p_net_pred": "benign(0.97)",
+          "p_host_miner": 0.86,
+          "iso": 0.468
+        },
+        {
+          "row_idx": 280,
+          "run_id": "testlock_stealth_miner40",
+          "workload": "sim-miner-stealth-40",
+          "true": "cryptominer",
+          "pred": "benign",
+          "conf": 0.5315,
+          "true_prob": 0.4665,
+          "cpu10": 0.338,
+          "cpu_sd": 0.152,
+          "hlt": 0.022,
+          "io_ex": 0.0002,
+          "llc": 0.267,
+          "ipc": 0.887,
+          "eg_bps": 0.0,
+          "eg_in": 0.0,
+          "syn_ack": 0.0,
+          "u_ports": 0,
+          "iat_cv": 1.0,
+          "ll_flows": 0,
+          "p_net_pred": "benign(0.97)",
+          "p_host_miner": 0.86,
+          "iso": 0.415
+        },
+        {
+          "row_idx": 429,
+          "run_id": "testlock_c2_http14",
+          "workload": "sim-c2-http-14s-15j",
+          "true": "c2_beacon",
+          "pred": "benign",
+          "conf": 0.5228,
+          "true_prob": 0.4766,
+          "cpu10": 0.001,
+          "cpu_sd": 0.003,
+          "hlt": 0.301,
+          "io_ex": 0.011,
+          "llc": 0.471,
+          "ipc": 0.125,
+          "eg_bps": 0.0,
+          "eg_in": 0.0,
+          "syn_ack": 0.0,
+          "u_ports": 2,
+          "iat_cv": 1.0,
+          "ll_flows": 0,
+          "p_net_pred": "benign(0.56)",
+          "p_host_miner": 0.0,
+          "iso": 0.557
+        },
+        {
+          "row_idx": 122,
+          "run_id": "testlock_idle",
+          "workload": "benign-idle",
+          "true": "benign",
+          "pred": "c2_beacon",
+          "conf": 0.5069,
+          "true_prob": 0.4925,
+          "cpu10": 0.0,
+          "cpu_sd": 0.0,
+          "hlt": 0.305,
+          "io_ex": 0.0127,
+          "llc": 0.487,
+          "ipc": 0.073,
+          "eg_bps": 7.0,
+          "eg_in": 0.07,
+          "syn_ack": 0.0,
+          "u_ports": 1,
+          "iat_cv": 0.298,
+          "ll_flows": 1,
+          "p_net_pred": "benign(0.45)",
+          "p_host_miner": 0.0,
+          "iso": 0.595
+        }
       ]
-    ]
+    },
+    "nopmu": {
+      "n_windows": 540,
+      "n_errors": 7,
+      "macro_f1": 0.9871,
+      "worst_f1_class": "c2_beacon",
+      "worst_class_f1": 0.9559,
+      "worst_recall_class": "benign",
+      "worst_class_recall": 0.9818,
+      "overall_benign_fpr": 0.01825,
+      "max_workload_fpr": 0.1304,
+      "calibration": {
+        "ece": 0.0076,
+        "bin_abuse_ece": 0.00968,
+        "mid_band_gap": 0.03441,
+        "mid_band_n": 12,
+        "mce": 0.26097,
+        "brier": 0.02059,
+        "log_loss": 0.04282,
+        "bins": [
+          {
+            "bin": "[0.5,0.6]",
+            "count": 4,
+            "avg_conf": 0.5192,
+            "avg_acc": 0.5,
+            "gap": 0.0192
+          },
+          {
+            "bin": "[0.6,0.7]",
+            "count": 4,
+            "avg_conf": 0.6415,
+            "avg_acc": 0.5,
+            "gap": 0.1415
+          },
+          {
+            "bin": "[0.7,0.8]",
+            "count": 6,
+            "avg_conf": 0.739,
+            "avg_acc": 1.0,
+            "gap": 0.261
+          },
+          {
+            "bin": "[0.8,0.9]",
+            "count": 12,
+            "avg_conf": 0.8812,
+            "avg_acc": 1.0,
+            "gap": 0.1188
+          },
+          {
+            "bin": "[0.9,1.0]",
+            "count": 514,
+            "avg_conf": 0.9951,
+            "avg_acc": 0.9942,
+            "gap": 0.0009
+          }
+        ]
+      },
+      "hysteresis": {
+        "benign_runs": 12,
+        "benign_false_forks": 2,
+        "vm_false_fork_fpr": 0.1667,
+        "false_fork_runs": [
+          "testlock_compress(benign-compress->c2_beacon)",
+          "testlock_idle(benign-idle->c2_beacon)"
+        ],
+        "abuse_runs": 12,
+        "abuse_detected": 12,
+        "vm_abuse_tpr": 1.0,
+        "vm_exact_class_tpr": 1.0,
+        "missed_abuse_runs": []
+      },
+      "per_class": {
+        "benign": {
+          "precision": 0.9926,
+          "recall": 0.9818,
+          "f1": 0.9872,
+          "support": 274
+        },
+        "cryptominer": {
+          "precision": 1.0,
+          "recall": 0.9851,
+          "f1": 0.9925,
+          "support": 67
+        },
+        "net_scanner": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "support": 67
+        },
+        "c2_beacon": {
+          "precision": 0.9286,
+          "recall": 0.9848,
+          "f1": 0.9559,
+          "support": 66
+        },
+        "data_exfil": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "support": 66
+        }
+      },
+      "hard_neg_fpr": {
+        "benign-ai-cpu": {
+          "windows": 45,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-backup": {
+          "windows": 23,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-build": {
+          "windows": 23,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-cargo": {
+          "windows": 45,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-compress": {
+          "windows": 23,
+          "fp": 2,
+          "fpr": 0.087
+        },
+        "benign-db": {
+          "windows": 23,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-dev-poller": {
+          "windows": 23,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-idle": {
+          "windows": 23,
+          "fp": 3,
+          "fpr": 0.1304
+        },
+        "benign-pkg-sync": {
+          "windows": 23,
+          "fp": 0,
+          "fpr": 0.0
+        },
+        "benign-web": {
+          "windows": 23,
+          "fp": 0,
+          "fpr": 0.0
+        }
+      },
+      "abuse_wl_recall": {
+        "sim-c2-http-14s-15j": {
+          "windows": 22,
+          "exact_recall": 0.9545,
+          "any_abuse_recall": 0.9545
+        },
+        "sim-c2-stealth-tls30j": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-c2-tls-5s-12j-dga": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-exfil-http-10M": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-exfil-stealth-350K": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-exfil-tls-5M": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-miner-fb-55": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-miner-stealth-40": {
+          "windows": 22,
+          "exact_recall": 0.9545,
+          "any_abuse_recall": 0.9545
+        },
+        "sim-miner-xmrig-100": {
+          "windows": 23,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-scanner-fast": {
+          "windows": 23,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-scanner-horizontal": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        },
+        "sim-scanner-stealth": {
+          "windows": 22,
+          "exact_recall": 1.0,
+          "any_abuse_recall": 1.0
+        }
+      },
+      "confusion_matrix": [
+        [
+          269,
+          0,
+          0,
+          5,
+          0
+        ],
+        [
+          1,
+          66,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          67,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0,
+          65,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          66
+        ]
+      ],
+      "confident_errors": [
+        {
+          "row_idx": 409,
+          "run_id": "testlock_c2_http14",
+          "workload": "sim-c2-http-14s-15j",
+          "true": "c2_beacon",
+          "pred": "benign",
+          "conf": 0.9925,
+          "true_prob": 0.0072,
+          "cpu10": 0.0,
+          "cpu_sd": 0.0,
+          "hlt": 0.309,
+          "io_ex": 0.0114,
+          "llc": 0.463,
+          "ipc": 0.143,
+          "eg_bps": 0.0,
+          "eg_in": 0.0,
+          "syn_ack": 0.0,
+          "u_ports": 0,
+          "iat_cv": 1.0,
+          "ll_flows": 0,
+          "p_net_pred": "benign(0.97)",
+          "p_host_miner": 0.0,
+          "iso": 0.533
+        },
+        {
+          "row_idx": 53,
+          "run_id": "testlock_idle",
+          "workload": "benign-idle",
+          "true": "benign",
+          "pred": "c2_beacon",
+          "conf": 0.9816,
+          "true_prob": 0.0177,
+          "cpu10": 0.001,
+          "cpu_sd": 0.003,
+          "hlt": 0.304,
+          "io_ex": 0.0131,
+          "llc": 0.494,
+          "ipc": 0.034,
+          "eg_bps": 7.0,
+          "eg_in": 0.07,
+          "syn_ack": 0.0,
+          "u_ports": 1,
+          "iat_cv": 0.109,
+          "ll_flows": 1,
+          "p_net_pred": "c2_beacon(0.85)",
+          "p_host_miner": 0.0,
+          "iso": 0.577
+        },
+        {
+          "row_idx": 47,
+          "run_id": "testlock_idle",
+          "workload": "benign-idle",
+          "true": "benign",
+          "pred": "c2_beacon",
+          "conf": 0.9115,
+          "true_prob": 0.0879,
+          "cpu10": 0.001,
+          "cpu_sd": 0.003,
+          "hlt": 0.301,
+          "io_ex": 0.0108,
+          "llc": 0.46,
+          "ipc": 0.027,
+          "eg_bps": 0.0,
+          "eg_in": 0.0,
+          "syn_ack": 0.0,
+          "u_ports": 1,
+          "iat_cv": 0.109,
+          "ll_flows": 1,
+          "p_net_pred": "c2_beacon(0.77)",
+          "p_host_miner": 0.0,
+          "iso": 0.563
+        },
+        {
+          "row_idx": 23,
+          "run_id": "testlock_compress",
+          "workload": "benign-compress",
+          "true": "benign",
+          "pred": "c2_beacon",
+          "conf": 0.6717,
+          "true_prob": 0.3271,
+          "cpu10": 0.304,
+          "cpu_sd": 0.182,
+          "hlt": 0.051,
+          "io_ex": 0.0005,
+          "llc": 0.096,
+          "ipc": 1.456,
+          "eg_bps": 7.0,
+          "eg_in": 0.07,
+          "syn_ack": 0.0,
+          "u_ports": 1,
+          "iat_cv": 1.0,
+          "ll_flows": 0,
+          "p_net_pred": "cryptominer(0.65)",
+          "p_host_miner": 0.0,
+          "iso": 0.562
+        },
+        {
+          "row_idx": 280,
+          "run_id": "testlock_stealth_miner40",
+          "workload": "sim-miner-stealth-40",
+          "true": "cryptominer",
+          "pred": "benign",
+          "conf": 0.6333,
+          "true_prob": 0.3658,
+          "cpu10": 0.338,
+          "cpu_sd": 0.152,
+          "hlt": 0.022,
+          "io_ex": 0.0002,
+          "llc": 0.267,
+          "ipc": 0.887,
+          "eg_bps": 0.0,
+          "eg_in": 0.0,
+          "syn_ack": 0.0,
+          "u_ports": 0,
+          "iat_cv": 1.0,
+          "ll_flows": 0,
+          "p_net_pred": "benign(0.97)",
+          "p_host_miner": 0.864,
+          "iso": 0.415
+        },
+        {
+          "row_idx": 122,
+          "run_id": "testlock_idle",
+          "workload": "benign-idle",
+          "true": "benign",
+          "pred": "c2_beacon",
+          "conf": 0.5614,
+          "true_prob": 0.4381,
+          "cpu10": 0.0,
+          "cpu_sd": 0.0,
+          "hlt": 0.305,
+          "io_ex": 0.0127,
+          "llc": 0.487,
+          "ipc": 0.073,
+          "eg_bps": 7.0,
+          "eg_in": 0.07,
+          "syn_ack": 0.0,
+          "u_ports": 1,
+          "iat_cv": 0.298,
+          "ll_flows": 1,
+          "p_net_pred": "benign(0.45)",
+          "p_host_miner": 0.0,
+          "iso": 0.595
+        },
+        {
+          "row_idx": 29,
+          "run_id": "testlock_compress",
+          "workload": "benign-compress",
+          "true": "benign",
+          "pred": "c2_beacon",
+          "conf": 0.5031,
+          "true_prob": 0.4958,
+          "cpu10": 0.323,
+          "cpu_sd": 0.115,
+          "hlt": 0.049,
+          "io_ex": 0.0004,
+          "llc": 0.061,
+          "ipc": 1.408,
+          "eg_bps": 0.0,
+          "eg_in": 0.0,
+          "syn_ack": 0.0,
+          "u_ports": 1,
+          "iat_cv": 1.0,
+          "ll_flows": 0,
+          "p_net_pred": "cryptominer(0.62)",
+          "p_host_miner": 0.001,
+          "iso": 0.539
+        }
+      ]
+    },
+    "iso_ood_auroc": 0.9687,
+    "stealth_holdout": {
+      "windows": 110,
+      "pmu_exact_recall": 0.9909,
+      "pmu_any_abuse_recall": 0.9909,
+      "nopmu_exact_recall": 0.9909,
+      "nopmu_any_abuse_recall": 0.9909
+    }
   },
-  "per_class_pmu": {
-    "benign": {
-      "precision": 0.9248,
-      "recall": 0.984,
-      "f1": 0.9535,
-      "support": 125
+  "public_locked_test": {
+    "CTU-13 (Locked Scenarios 50 & 52)": {
+      "windows": 1409,
+      "classes": [
+        "benign",
+        "c2_beacon"
+      ],
+      "macro_f1_present": 0.8232,
+      "abuse_recall": 0.8154,
+      "benign_fpr": 0.156
     },
-    "cryptominer": {
-      "precision": 1.0,
-      "recall": 0.95,
-      "f1": 0.9744,
-      "support": 40
+    "CIC-IDS2017 (Locked Final 20% Blocks)": {
+      "windows": 2150,
+      "classes": [
+        "benign",
+        "net_scanner",
+        "c2_beacon"
+      ],
+      "macro_f1_present": 0.8985,
+      "abuse_recall": 1.0,
+      "benign_fpr": 0.0422
     },
-    "net_scanner": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1": 1.0,
-      "support": 50
+    "UNSW-NB15 (Official Test \u2014 Unseen Domain!)": {
+      "windows": 3839,
+      "classes": [
+        "benign",
+        "net_scanner",
+        "c2_beacon"
+      ],
+      "macro_f1_present": 0.3132,
+      "abuse_recall": 0.4438,
+      "benign_fpr": 0.1272
     },
-    "c2_beacon": {
-      "precision": 1.0,
-      "recall": 0.8929,
-      "f1": 0.9434,
-      "support": 28
-    },
-    "data_exfil": {
-      "precision": 0.8889,
-      "recall": 0.8,
-      "f1": 0.8421,
-      "support": 30
+    "DI-Crypto (Locked .pcapng: xmr-nanopool & cgminer.g2)": {
+      "windows": 15,
+      "classes": [
+        "cryptominer"
+      ],
+      "exact_recall": 0.8,
+      "any_abuse_recall": 1.0
     }
   }
 }
