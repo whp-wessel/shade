@@ -598,7 +598,8 @@ mod tests {
         );
         let (tx, _) = broadcast::channel(16);
         let state = AppState::new(db, mock, clf, orch, cont, tx, PolicyMode::Observe, true);
-        let auth = AuthConfig::new(Some("op+secret/1=".into()), Some("ingest-secret".into()));
+        let auth =
+            AuthConfig::new(Some("op+secret/1=".into()), Some("ingest-secret".into())).unwrap();
         let app = build_router(state, auth, &["http://127.0.0.1:8080".into()]);
 
         // 1. Public health endpoint succeeds without token

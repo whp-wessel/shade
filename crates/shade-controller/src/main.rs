@@ -42,7 +42,7 @@ struct Args {
     #[arg(long, env = "SHADE_SINKHOLE_CIDR")]
     sinkhole_cidr: Option<String>,
 
-    /// Bearer token protecting operator/UI/CLI endpoints (strongly recommended in production)
+    /// Bearer token protecting operator/UI/CLI endpoints (required unless listening on loopback)
     #[arg(long, env = "SHADE_API_KEY")]
     api_key: Option<String>,
 
@@ -105,11 +105,13 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let args = Args::parse();
-    let auth = AuthConfig::new(args.api_key.clone(), args.ingest_key.clone());
+    let auth = AuthConfig::new(args.api_key.clone(), args.ingest_key.clone())?;
+    let listener = tokio::net::TcpListener::bind(&args.listen).await?;
+    auth.check_listen_addr(listener.local_addr()?)?;
     if !auth.is_enabled() {
         tracing::warn!(
             listen = %args.listen,
-            "SHADE_API_KEY is unset; running without bearer auth (intended for loopback/local dev only)"
+            "SHADE_API_KEY is unset; running without bearer auth on loopback (local dev only)"
         );
     }
 
@@ -198,7 +200,6 @@ async fn main() -> anyhow::Result<()> {
         .map(String::from)
         .collect();
     let app = build_router(state, auth, &cors_origins);
-    let listener = tokio::net::TcpListener::bind(&args.listen).await?;
     tracing::info!(
         listen = %args.listen,
         policy = %args.policy.as_str(),

@@ -181,7 +181,9 @@ impl ContainmentEngine {
                 return Err(err);
             }
 
-            applied_nics.push((net.name.clone(), prior_policy, had_prior_snapshot));
+            // Roll back to what the NIC had just now, not to `prior_policy`: on a machine that is
+            // already contained, that is the uncontained policy.
+            applied_nics.push((net.name.clone(), net.egress.clone(), had_prior_snapshot));
             snapshots.push(snapshot);
         }
 
@@ -406,6 +408,43 @@ mod tests {
                 EgressPolicy::Everything,
                 "eth0 must be reverted back to prior policy on eth1 failure"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_recontainment_keeps_the_machine_contained() {
+        let mock = Arc::new(MockVirtaxClient::new());
+        mock.seed_production_vm("mch_re", "tenant-re", "10.64.0.9", None);
+        mock.add_nic_to_vm(
+            "mch_re",
+            NetAttachment {
+                name: "eth1".into(),
+                network_id: "net_internal".into(),
+                address: "10.64.1.9".into(),
+                egress: EgressPolicy::Everything,
+            },
+        );
+        let db = ShadeDb::open_in_memory().unwrap();
+        let cfg = ContainmentProfileConfig {
+            safe_allowlist_cidrs: vec!["10.64.0.2/32".into()],
+            miner_allow_safe_https: true,
+        };
+        let eng = ContainmentEngine::new(mock.clone(), db.clone(), cfg, None);
+        let contain =
+            |class| eng.contain_machine("mch_re", "operator", "test", class, None, None, None);
+
+        contain(ThreatClass::NetScanner).await.unwrap();
+        mock.fail_egress_for_net("eth1");
+        assert!(contain(ThreatClass::C2Beacon).await.is_err());
+
+        for net in &mock.get_machine("mch_re").await.unwrap().nets {
+            assert_eq!(net.egress, EgressPolicy::Nothing, "{} reopened", net.name);
+        }
+        let snaps = db.get_active_egress_snapshots("mch_re").unwrap();
+        assert_eq!(snaps.len(), 2);
+        for snap in snaps {
+            assert_eq!(snap.prior_policy, EgressPolicy::Everything);
+            assert_eq!(snap.contained_policy, EgressPolicy::Nothing);
         }
     }
 }

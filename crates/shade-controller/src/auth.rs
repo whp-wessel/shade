@@ -1,29 +1,50 @@
+use std::net::SocketAddr;
+
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use shade_common::{Result, ShadeError};
 
 /// Constant-time bearer-token authentication configuration for `shade-controller`.
 ///
 /// Separates operator/UI/CLI control endpoints (`api_key`) from worker telemetry/sinkhole
 /// ingest endpoints (`ingest_key`). When `ingest_key` is unset, falls back to `api_key`.
+/// An `ingest_key` never exists without an `api_key`, so auth is on for every endpoint or for none.
 #[derive(Debug, Clone, Default)]
 pub struct AuthConfig {
-    pub api_key: Option<String>,
-    pub ingest_key: Option<String>,
+    api_key: Option<String>,
+    ingest_key: Option<String>,
 }
 
 impl AuthConfig {
-    pub fn new(api_key: Option<String>, ingest_key: Option<String>) -> Self {
+    pub fn new(api_key: Option<String>, ingest_key: Option<String>) -> Result<Self> {
         let clean = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
-        Self {
-            api_key: clean(api_key),
-            ingest_key: clean(ingest_key),
+        let (api_key, ingest_key) = (clean(api_key), clean(ingest_key));
+        if api_key.is_none() && ingest_key.is_some() {
+            return Err(ShadeError::InvalidInput(
+                "SHADE_INGEST_KEY is set without SHADE_API_KEY; the operator API would be open"
+                    .into(),
+            ));
         }
+        Ok(Self {
+            api_key,
+            ingest_key,
+        })
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.api_key.is_some() || self.ingest_key.is_some()
+        self.api_key.is_some()
+    }
+
+    /// Refuse to serve the operator API to other hosts without a token.
+    pub fn check_listen_addr(&self, addr: SocketAddr) -> Result<()> {
+        if self.is_enabled() || addr.ip().is_loopback() {
+            return Ok(());
+        }
+        Err(ShadeError::InvalidInput(format!(
+            "refusing to listen on {addr} without SHADE_API_KEY; set it or bind to loopback"
+        )))
     }
 
     pub fn effective_ingest_key(&self) -> Option<&str> {
@@ -156,11 +177,45 @@ mod tests {
 
     #[test]
     fn ingest_key_falls_back_to_api_key_when_unset() {
-        let a = AuthConfig::new(Some("op-key".into()), None);
+        let a = AuthConfig::new(Some("op-key".into()), None).unwrap();
         assert_eq!(a.effective_ingest_key(), Some("op-key"));
 
-        let b = AuthConfig::new(Some("op-key".into()), Some("ing-key".into()));
+        let b = AuthConfig::new(Some("op-key".into()), Some("ing-key".into())).unwrap();
         assert_eq!(b.effective_ingest_key(), Some("ing-key"));
+    }
+
+    #[test]
+    fn ingest_key_without_api_key_is_rejected() {
+        assert!(AuthConfig::new(None, Some("ing-key".into())).is_err());
+        assert!(AuthConfig::new(Some("  ".into()), Some("ing-key".into())).is_err());
+    }
+
+    #[test]
+    fn only_loopback_may_be_served_without_a_token() {
+        let open = AuthConfig::new(None, None).unwrap();
+        assert!(
+            open.check_listen_addr("127.0.0.1:8080".parse().unwrap())
+                .is_ok()
+        );
+        assert!(
+            open.check_listen_addr("[::1]:8080".parse().unwrap())
+                .is_ok()
+        );
+        assert!(
+            open.check_listen_addr("0.0.0.0:8080".parse().unwrap())
+                .is_err()
+        );
+        assert!(
+            open.check_listen_addr("10.0.0.5:8080".parse().unwrap())
+                .is_err()
+        );
+
+        let keyed = AuthConfig::new(Some("op-key".into()), None).unwrap();
+        assert!(
+            keyed
+                .check_listen_addr("0.0.0.0:8080".parse().unwrap())
+                .is_ok()
+        );
     }
 
     #[test]
