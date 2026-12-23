@@ -175,8 +175,8 @@ struct {
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 256);
-    __type(key, __u32); // ifindex of active shadow clone tap
-    __type(value, __u8);
+    __type(key, __u32);   // ifindex of active shadow clone tap
+    __type(value, __u32); // the clone's assigned IPv4, network byte order
 } SHADOW_IFACES SEC(".maps");
 
 struct {
@@ -428,7 +428,7 @@ static __always_inline int process_packet_passive(struct __sk_buff *skb, int is_
         // Emit compact 32B attempt header for passive shadow taps (suppressed when transparent DNAT
         // redirects to `shade-sinkhole` so DNS queries & bytes are NEVER double-counted!)
         if (emit_shadow_events) {
-            __u8 *is_shadow = bpf_map_lookup_elem(&SHADOW_IFACES, &ifindex);
+            __u32 *is_shadow = bpf_map_lookup_elem(&SHADOW_IFACES, &ifindex);
             if (is_shadow && (((tcp_flags & 0x02) && !(tcp_flags & 0x10)) || is_dns || (l4_proto == IPPROTO_TCP && pkt_len > 60))) {
                 struct shadow_attempt *ev = bpf_ringbuf_reserve(&SHADOW_EVENTS, sizeof(*ev), 0);
                 if (ev) {
@@ -497,7 +497,8 @@ int shade_shadow_dnat_ingress(struct __sk_buff *skb) {
 
     // Double-check this TAP is explicitly registered as a shadow clone
     __u32 ifindex = skb->ifindex;
-    if (!bpf_map_lookup_elem(&SHADOW_IFACES, &ifindex))
+    __u32 *assigned_ip = bpf_map_lookup_elem(&SHADOW_IFACES, &ifindex);
+    if (!assigned_ip)
         return TCX_NEXT;
 
     void *data = (void *)(long)skb->data;
@@ -514,6 +515,11 @@ int shade_shadow_dnat_ingress(struct __sk_buff *skb) {
     __u32 ihl = ip->ihl * 4;
     if (ihl != 20)
         return TCX_NEXT; // Standard 20-byte IPv4 header
+
+    // The redirect below skips Virtax's own TAP filter, and shade-sinkhole attributes events by source
+    // IP. Without this check a clone could plant abuse evidence on another tenant's clone.
+    if (ip->saddr != *assigned_ip)
+        return TC_ACT_SHOT;
 
     __u8 proto = ip->protocol;
     if (proto != IPPROTO_TCP && proto != IPPROTO_UDP)

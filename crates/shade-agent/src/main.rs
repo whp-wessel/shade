@@ -12,6 +12,8 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 #[cfg(target_os = "linux")]
 use std::io::Write;
+#[cfg(target_os = "linux")]
+use std::net::IpAddr;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 #[cfg(target_os = "linux")]
@@ -31,7 +33,7 @@ use tracing_subscriber::EnvFilter;
 #[cfg(target_os = "linux")]
 use crate::compute::{ComputeCollector, read_host_free_ram_ratio};
 #[cfg(target_os = "linux")]
-use crate::ebpf::{EbpfCollector, TransparentSinkholeConfig};
+use crate::ebpf::{EbpfCollector, TapRole, TransparentSinkholeConfig};
 #[cfg(target_os = "linux")]
 use crate::mapper::HostMapper;
 #[cfg(target_os = "linux")]
@@ -211,16 +213,22 @@ async fn main() -> anyhow::Result<()> {
                         } else {
                             0
                         };
-                        let mut active_ifaces: Vec<(u32, bool)> = Vec::new();
+                        let mut active_ifaces: Vec<(u32, TapRole)> = Vec::new();
                         for v in vms.values() {
+                            // A clone without a known IPv4 may send from none.
+                            let role = |ip: Option<IpAddr>| match ip {
+                                _ if !v.is_shadow_clone => TapRole::Production,
+                                Some(IpAddr::V4(ip)) => TapRole::Shadow(ip),
+                                _ => TapRole::Shadow(Ipv4Addr::UNSPECIFIED),
+                            };
                             if v.nics.is_empty() {
                                 if v.tap_ifindex != 0 {
-                                    active_ifaces.push((v.tap_ifindex, v.is_shadow_clone));
+                                    active_ifaces.push((v.tap_ifindex, role(v.guest_ip)));
                                 }
                             } else {
                                 for nic in &v.nics {
                                     if nic.tap_ifindex != 0 {
-                                        active_ifaces.push((nic.tap_ifindex, v.is_shadow_clone));
+                                        active_ifaces.push((nic.tap_ifindex, role(nic.guest_ip)));
                                     }
                                 }
                             }

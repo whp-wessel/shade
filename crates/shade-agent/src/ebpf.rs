@@ -162,10 +162,17 @@ pub struct DrainOutput {
     pub total_kvm_exits_delta: u64,
 }
 
+/// How a TAP is hooked. A shadow TAP carries the only IPv4 source its clone may send from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TapRole {
+    Production,
+    Shadow(Ipv4Addr),
+}
+
 struct AttachedTap {
     ingress_link: SchedClassifierLinkId,
     egress_link: SchedClassifierLinkId,
-    is_shadow: bool,
+    role: TapRole,
     uses_shadow_dnat: bool,
 }
 
@@ -309,22 +316,18 @@ impl EbpfCollector {
     }
 
     /// Reconcile attached TCX links and tracked VMM TGIDs with active Virtax VMs.
-    pub fn sync_targets(&mut self, active_ifaces: &[(u32, bool)], active_pids: &[u32]) {
-        let active_iface_map: HashMap<u32, bool> = active_ifaces.iter().copied().collect();
+    pub fn sync_targets(&mut self, active_ifaces: &[(u32, TapRole)], active_pids: &[u32]) {
+        let active_iface_map: HashMap<u32, TapRole> = active_ifaces.iter().copied().collect();
 
-        // 1. Detach vanished TAPs (or TAPs whose shadow status flipped)
+        // 1. Detach vanished TAPs (or TAPs whose role changed)
         let stale_ifaces: Vec<u32> = self
             .attached_taps
             .iter()
             .filter_map(|(&idx, att)| {
-                let Some(&is_shadow) = active_iface_map.get(&idx) else {
+                let Some(&role) = active_iface_map.get(&idx) else {
                     return Some(idx);
                 };
-                if att.is_shadow != is_shadow {
-                    Some(idx)
-                } else {
-                    None
-                }
+                if att.role != role { Some(idx) } else { None }
             })
             .collect();
 
@@ -352,7 +355,7 @@ impl EbpfCollector {
                 }
             }
             if let Some(map) = self.bpf.map_mut("SHADOW_IFACES")
-                && let Ok(mut m) = BpfHashMap::<_, u32, u8>::try_from(map)
+                && let Ok(mut m) = BpfHashMap::<_, u32, u32>::try_from(map)
             {
                 let _ = m.remove(&idx);
             }
@@ -370,12 +373,13 @@ impl EbpfCollector {
         }
 
         // 2. Attach new TAPs at TCX Order::First
-        for (&idx, &is_shadow) in &active_iface_map {
+        for (&idx, &role) in &active_iface_map {
             if self.attached_taps.contains_key(&idx) {
                 continue;
             }
-            self.set_shadow_flag(idx, is_shadow);
+            self.set_shadow_ip(idx, role);
 
+            let is_shadow = role != TapRole::Production;
             let uses_shadow_dnat = is_shadow && self.transparent_dnat_active;
             let in_prog_name = if uses_shadow_dnat {
                 "shade_shadow_dnat_ingress"
@@ -423,7 +427,7 @@ impl EbpfCollector {
                         AttachedTap {
                             ingress_link,
                             egress_link,
-                            is_shadow,
+                            role,
                             uses_shadow_dnat,
                         },
                     );
@@ -495,14 +499,17 @@ impl EbpfCollector {
         }
     }
 
-    fn set_shadow_flag(&mut self, ifindex: u32, is_shadow: bool) {
+    fn set_shadow_ip(&mut self, ifindex: u32, role: TapRole) {
         if let Some(map) = self.bpf.map_mut("SHADOW_IFACES")
-            && let Ok(mut m) = BpfHashMap::<_, u32, u8>::try_from(map)
+            && let Ok(mut m) = BpfHashMap::<_, u32, u32>::try_from(map)
         {
-            if is_shadow {
-                let _ = m.insert(&ifindex, &1u8, 0);
-            } else {
-                let _ = m.remove(&ifindex);
+            match role {
+                TapRole::Shadow(ip) => {
+                    let _ = m.insert(&ifindex, &u32::from_ne_bytes(ip.octets()), 0);
+                }
+                TapRole::Production => {
+                    let _ = m.remove(&ifindex);
+                }
             }
         }
     }
