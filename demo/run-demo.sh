@@ -26,6 +26,8 @@ SHADE_LISTEN="${SHADE_LISTEN:-127.0.0.1:8480}"
 SINKHOLE_IP="${SHADE_SINKHOLE_IP:-198.18.254.1}"
 DEMO_NET_NAME="shade-demo-prod"
 DEMO_MOCK_IP="10.64.201.2"
+# Holds a file that operators `source`, so it must not live in a directory others can create, like /tmp
+DEMO_DIR="${REPO_ROOT}/target/shade-demo"
 
 cleanup_demo() {
   echo "[demo] Cleaning up demo VMs, disks, temporary points, and background shade daemons..."
@@ -97,30 +99,30 @@ pkill -f "shade-sinkhole.*--controller-url" 2>/dev/null || true
 pkill -f "shade-controller.*--listen" 2>/dev/null || true
 sleep 1
 
-mkdir -p /tmp/shade-demo
-rm -f /tmp/shade-demo/shade.db*
+mkdir -p "$DEMO_DIR"
+rm -f "$DEMO_DIR"/shade.db*
 
-# Ephemeral per-run Bearer tokens (mode 0600, never committed)
+# Ephemeral per-run Bearer tokens (mode 0600, never committed), passed by environment
+# because command lines are visible to every local user
 SHADE_API_KEY="${SHADE_API_KEY:-$(openssl rand -hex 16)}"
 SHADE_INGEST_KEY="${SHADE_INGEST_KEY:-$(openssl rand -hex 16)}"
 umask 077
-cat > /tmp/shade-demo/demo.env <<EOF
+cat > "${DEMO_DIR}/demo.env" <<EOF
 export SHADE_URL="${SHADE_URL}"
 export SHADE_API_KEY="${SHADE_API_KEY}"
 EOF
-chmod 0600 /tmp/shade-demo/demo.env
+chmod 0600 "${DEMO_DIR}/demo.env"
 umask 022
 
-RUST_LOG=info,shade=debug ./target/release/shade-controller \
+SHADE_API_KEY="$SHADE_API_KEY" SHADE_INGEST_KEY="$SHADE_INGEST_KEY" \
+  RUST_LOG=info,shade=debug ./target/release/shade-controller \
   --listen "$SHADE_LISTEN" \
-  --db-path /tmp/shade-demo/shade.db \
+  --db-path "${DEMO_DIR}/shade.db" \
   --models-dir models \
   --policy auto_contain \
-  --api-key "$SHADE_API_KEY" \
-  --ingest-key "$SHADE_INGEST_KEY" \
   --sinkhole-cidr "${SINKHOLE_IP}/32" \
   --observe-sec 20 \
-  </dev/null > /tmp/shade-demo/controller.log 2>&1 &
+  </dev/null > "${DEMO_DIR}/controller.log" 2>&1 &
 
 # Wait for controller HTTP readiness
 for _ in $(seq 1 20); do
@@ -130,29 +132,27 @@ for _ in $(seq 1 20); do
   sleep 0.5
 done
 
-RUST_LOG=info ./target/release/shade-sinkhole \
+SHADE_INGEST_KEY="$SHADE_INGEST_KEY" RUST_LOG=info ./target/release/shade-sinkhole \
   --controller-url "$SHADE_URL" \
-  --ingest-key "$SHADE_INGEST_KEY" \
   --bind-ip "$SINKHOLE_IP" \
   --dns-port 5353 \
   --tarpit-catchall-port 19443 \
-  </dev/null > /tmp/shade-demo/sinkhole.log 2>&1 &
+  </dev/null > "${DEMO_DIR}/sinkhole.log" 2>&1 &
 
 sleep 1
 
 # Single-binary embedded eBPF (PERCPU_HASH + rate-limited FLOW_SAMPLES + shadow-only DNAT)
-RUST_LOG=info ./target/release/shade-agent \
+SHADE_INGEST_KEY="$SHADE_INGEST_KEY" RUST_LOG=info ./target/release/shade-agent \
   --controller-url "$SHADE_URL" \
-  --ingest-key "$SHADE_INGEST_KEY" \
   --sinkhole-ip "$SINKHOLE_IP" \
   --sinkhole-dns-port 5353 \
   --sinkhole-tcp-port 19443 \
-  </dev/null > /tmp/shade-demo/agent.log 2>&1 &
+  </dev/null > "${DEMO_DIR}/agent.log" 2>&1 &
 
 # Wait for first 5s worker heartbeat so self-audit passes 7/7 checks immediately
 sleep 6
-./target/release/shade-ctl --url "$SHADE_URL" --api-key "$SHADE_API_KEY" policy set observe --label tier=infra >/dev/null
-./target/release/shade-ctl --url "$SHADE_URL" --api-key "$SHADE_API_KEY" verify
+SHADE_API_KEY="$SHADE_API_KEY" ./target/release/shade-ctl --url "$SHADE_URL" policy set observe --label tier=infra >/dev/null
+SHADE_API_KEY="$SHADE_API_KEY" ./target/release/shade-ctl --url "$SHADE_URL" verify
 
 echo "=== 3. Booting local mock-hub & capturing shared template Point ==="
 HUB_DISK=$(vx disk copy "$BASE_DISK" --name demo-hub-disk --json | jq -r .id)
@@ -206,7 +206,7 @@ echo ""
 echo "========================================================================"
 echo "  SHADE LIVE DEMO RUNNING (Authenticated + Transparent Quarantine Sinkhole)"
 echo "  Operator Dashboard : ${SHADE_URL}"
-echo "  Load CLI Auth      : source /tmp/shade-demo/demo.env"
+echo "  Load CLI Auth      : source ${DEMO_DIR}/demo.env"
 echo "  CLI Watch          : watch -n 3 ./target/release/shade-ctl machines"
 echo "  Shadow-Fork Cases  : ./target/release/shade-ctl cases"
 echo "  Cleanup            : bash demo/run-demo.sh --cleanup"

@@ -6,6 +6,7 @@ Wants=shade-controller.service shade-sinkhole.service
 [Service]
 Type=simple
 EnvironmentFile=/etc/shade/shade.env
+UnsetEnvironment=SHADE_API_KEY
 Environment=RUST_LOG=info
 ExecStart=/usr/local/bin/shade-agent
 Restart=on-failure

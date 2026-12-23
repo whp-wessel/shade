@@ -6,6 +6,9 @@ Wants=shade-controller.service
 [Service]
 Type=simple
 EnvironmentFile=/etc/shade/shade.env
+# This process talks to hostile clones, so it only gets the ingest key
+UnsetEnvironment=VIRTAX_API_KEY SHADE_API_KEY
+InaccessiblePaths=/etc/shade
 Environment=RUST_LOG=info
 ExecStart=/usr/local/bin/shade-sinkhole
 Restart=on-failure

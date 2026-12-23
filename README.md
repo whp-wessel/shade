@@ -62,8 +62,8 @@ flowchart TB
 | **Network Traffic** | L2/L3/L4 headers + 12B DNS flags/RCODE (`l7_payload_bytes_read = 0`); dst IPs keyed-hashed in eBPF | Never inspects or logs HTTP, TLS, SSH, Stratum payloads, or raw DNS QNAME strings |
 | **In-Guest Control** | `0` calls (`in_guest_exec_calls = 0`) | Zero in-guest agents; `shade-agent`/`shade-ebpf`/`shade-core` never call `MachineHandle::exec` or `MachineHandle::fs` |
 | **Fail-Open Production** | Production TAPs run strictly passive `TCX_NEXT` (`-1`) | Killing `shade-agent` (`kill -9`) causes **0% packet loss** and leaves Virtax's `at_the_machine` untouched |
-| **Fail-Closed Quarantine** | Verified `Allow(198.18.254.1/32) + Deny(0.0.0.0/0)` before every boot | Even if `shade-agent` dies mid-fork, Virtax blocks 100% of public/prod traffic (`DNS=BLOCKED HTTPS=BLOCKED PROD=BLOCKED`) |
-| **API Auth & DoS Bounds** | Constant-time Bearer tokens (`SHADE_API_KEY` + `SHADE_INGEST_KEY`), `?token=` strictly limited to `/api/v1/stream`, `127.0.0.1` default bind, explicit CORS | Unauthenticated & non-SSE query-token requests rejected with `HTTP 401`; per-VM 1024-flow cap, `SYN_PULSES` 64/s/CPU cap, and 512-conn tarpit semaphore eliminate noisy-neighbor DoS |
+| **Fail-Closed Quarantine** | Verified `Allow(198.18.254.1/32) + Deny(0.0.0.0/0)` before every boot; packets with a spoofed source IP are dropped at the clone's TAP | Even if `shade-agent` dies mid-fork, Virtax blocks 100% of public/prod traffic (`DNS=BLOCKED HTTPS=BLOCKED PROD=BLOCKED`) |
+| **API Auth & DoS Bounds** | Constant-time Bearer tokens (`SHADE_API_KEY` + `SHADE_INGEST_KEY`), `?token=` strictly limited to `/api/v1/stream`, `127.0.0.1` default bind (any other bind requires `SHADE_API_KEY`), explicit CORS | Unauthenticated & non-SSE query-token requests rejected with `HTTP 401`; per-VM 1024-flow cap, `SYN_PULSES` 64/s/CPU cap, and 512-conn tarpit semaphore eliminate noisy-neighbor DoS |
 
 Verify the static privacy invariant yourself:
 ```bash
@@ -166,7 +166,7 @@ shade-ctl export > incident-bundle.json    # Privacy-clean metadata bundle
 ```bash
 just build-ebpf && cargo build --workspace --release
 bash demo/run-demo.sh          # Auto-provisions `shade-workloads-base` if missing, then boots 6 VMs from one shared Point
-source /tmp/shade-demo/demo.env
+source target/shade-demo/demo.env
 ./target/release/shade-ctl verify
 bash demo/run-demo.sh --cleanup
 ```

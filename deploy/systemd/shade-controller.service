@@ -11,6 +11,7 @@ ExecStart=/usr/local/bin/shade-controller
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
+UMask=0077
 ProtectSystem=strict
 ReadWritePaths=/var/lib/shade
 

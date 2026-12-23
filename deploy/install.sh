@@ -73,7 +73,8 @@ fi
 cargo build --workspace --release
 
 echo "[install] Installing binaries and compact .json.gz Two-Head Fusion models to ${SHADE_DIR}..."
-install -d -m 0755 /usr/local/bin "${SHADE_DIR}/models" /var/lib/shade /etc/shade
+install -d -m 0755 /usr/local/bin "${SHADE_DIR}/models" /etc/shade
+install -d -m 0700 /var/lib/shade
 install -m 0755 target/release/shade-agent /usr/local/bin/shade-agent
 install -m 0755 target/release/shade-sinkhole /usr/local/bin/shade-sinkhole
 install -m 0755 target/release/shade-controller /usr/local/bin/shade-controller
