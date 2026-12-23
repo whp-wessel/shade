@@ -186,7 +186,7 @@ async fn main() -> anyhow::Result<()> {
                     println!(
                         "{:<24} {:<18} {:<10} {:<12} {:>5.1}%  {:<10} {:<15}",
                         m.machine_id,
-                        truncate(&m.name, 18),
+                        table_cell(&m.name, 18),
                         m.risk_tier.as_str(),
                         m.predicted_class.as_str(),
                         m.confidence * 100.0,
@@ -218,7 +218,7 @@ async fn main() -> anyhow::Result<()> {
                     println!(
                         "{:<18} {:<18} {:<11} {:<20} {:<7} {:<7} {:<6} {:<6} {:<8}",
                         c.case_id,
-                        truncate(&c.machine_name, 18),
+                        table_cell(&c.machine_name, 18),
                         format!("{:?}", c.phase),
                         format!("{:?}", c.verdict),
                         c.capture_latency_ms
@@ -318,13 +318,16 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn truncate(s: &str, max: usize) -> String {
+/// Fit a name into a table column. Control characters are replaced, so a machine name cannot send
+/// escape sequences to the operator's terminal.
+fn table_cell(s: &str, max: usize) -> String {
+    let s = s.replace(char::is_control, "\u{fffd}");
     if max == 0 {
         return String::new();
     }
     let count = s.chars().count();
     if count <= max {
-        s.to_string()
+        s
     } else if max == 1 {
         "…".to_string()
     } else {
@@ -338,11 +341,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn truncate_handles_ascii_and_multibyte_utf8_without_panicking() {
-        assert_eq!(truncate("short", 10), "short");
-        assert_eq!(truncate("demo-ai-agent-pwned", 10), "demo-ai-a…");
-        assert_eq!(truncate("café—über—🚀-vm", 8), "café—üb…");
-        assert_eq!(truncate("🚀🔥", 1), "…");
-        assert_eq!(truncate("abc", 0), "");
+    fn table_cell_truncates_utf8_and_strips_escape_sequences() {
+        assert_eq!(table_cell("short", 10), "short");
+        assert_eq!(table_cell("demo-ai-agent-pwned", 10), "demo-ai-a…");
+        assert_eq!(table_cell("café—über—🚀-vm", 8), "café—üb…");
+        assert_eq!(table_cell("🚀🔥", 1), "…");
+        assert_eq!(table_cell("abc", 0), "");
+        assert_eq!(table_cell("\x1b[2Jvm\n", 10), "\u{fffd}[2Jvm\u{fffd}");
     }
 }
